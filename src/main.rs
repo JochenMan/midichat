@@ -11,6 +11,11 @@ use serde::Deserialize;
 #[derive(Deserialize, JsonSchema)]
 pub struct HelloWorldParams {}
 
+#[derive(Deserialize, JsonSchema)]
+pub struct EchoParams {
+    message: String,
+}
+
 pub struct Greeter {
     tool_router: ToolRouter<Greeter>,
 }
@@ -26,6 +31,11 @@ impl Greeter {
     #[tool(description = "Returns a friendly greeting.")]
     async fn hello_world(&self, _params: Parameters<HelloWorldParams>) -> String {
         "Bigauuuuuu!".to_string()
+    }
+
+    #[tool(description = "Echo back a message sent by the AI.")]
+    async fn echo(&self, params: Parameters<EchoParams>) -> String {
+        format!("You said: {}", params.0.message)
     }
 }
 
