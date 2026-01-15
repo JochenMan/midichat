@@ -350,22 +350,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "greeter"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "fs",
- "midir",
- "rmcp",
- "schemars",
- "serde",
- "serde_json",
- "thread",
- "tokio",
- "toml",
-]
-
-[[package]]
 name = "hashbrown"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -468,6 +452,22 @@ name = "memchr"
 version = "2.7.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f52b00d39961fc5b2736ea853c9cc86238e165017a493d1d5c8eac6bdc4cc273"
+
+[[package]]
+name = "midichat"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "fs",
+ "midir",
+ "rmcp",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thread",
+ "tokio",
+ "toml",
+]
 
 [[package]]
 name = "midir"
