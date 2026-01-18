@@ -41,13 +41,13 @@ pub struct EchoParams {
     message: String,
 }
 
-pub struct Greeter {
-    tool_router: ToolRouter<Greeter>,
+pub struct MidiChat {
+    tool_router: ToolRouter<MidiChat>,
     midi_out: std::sync::Mutex<MidiOutputConnection>,
 }
 
 #[tool_router]
-impl Greeter {
+impl MidiChat {
     fn new(midi_out: MidiOutputConnection) -> Self {
         Self {
             tool_router: Self::tool_router(),
@@ -80,7 +80,7 @@ impl Greeter {
 }
 
 #[tool_handler]
-impl ServerHandler for Greeter {
+impl ServerHandler for MidiChat {
     fn get_info(&self) -> ServerInfo {
         ServerInfo {
             capabilities: ServerCapabilities::builder().enable_tools().build(),
@@ -188,10 +188,10 @@ async fn main() -> Result<()> {
         .connect(&out_ports[out_port_index], "voice-chat-for-harmony-out")
         .unwrap();
 
-    let greeter = Greeter::new(conn_out);
+    let midichat = MidiChat::new(conn_out);
 
     let transport = (tokio::io::stdin(), tokio::io::stdout());
-    let service = greeter.serve(transport).await?;
+    let service = midichat.serve(transport).await?;
     service.waiting().await?;
     Ok(())
 }
