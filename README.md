@@ -1,6 +1,6 @@
 # midichat
 
-`midichat` is a command-line application that allows a large language model (LLM) to interact with MIDI devices. It acts as a bridge, enabling the LLM to play musical notes and read user input from a MIDI keyboard.
+`midichat` is a command-line application that allows a large language model (LLM) to interact with MIDI devices. It acts as a bridge, enabling the LLM to play musical notes and read user input from a MIDI keyboard. This interactive setup allows you to keep your hands on your keyboard, collaboratively developing chord progressions with the AI, much like working with a music teacher (I guess).
 
 ## Features
 
