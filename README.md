@@ -27,8 +27,29 @@
 2.  **Run the application:**
 
     ```bash
-    cargo run
+    cargo run --release
     ```
+
+3.  **Integrate with Gemini CLI:**
+
+    Add the full path to the `midichat` binary to your `~/.gemini/settings.json` file under the `servers` configuration. For example:
+
+    ```json
+    {
+      "mcpServers": {
+        "midichat": {
+          "command": "<full_path_to_midichat_binary>"
+        },
+      }
+    }
+    ```
+    (Replace `<full_path_to_midichat_binary>` with the actual path, e.g., `/home/jochen/git/midichat/target/release/midichat`)
+
+### Practicing Chord Progressions with `fetch_collapsed_events`
+
+The `fetch_collapsed_events` function can be used to practice chord progressions. By playing chords on your MIDI keyboard, the LLM can "listen" to your input and provide feedback or generate follow-up exercises.
+
+**Important Hint:** Currently, the system collapses all notes played between two rests into a single chord. To ensure `midichat` accurately registers distinct chord progressions, avoid continuous key presses between chords; briefly release all keys between each chord you play. This mechanism is still under construction and will be improved in future updates.
 
 ## How it works
 
@@ -38,3 +59,13 @@
 -   `fetch_collapsed_events`: Fetches MIDI events from the MIDI input device, collapses them into chords, and returns them to the LLM.
 
 This allows for a natural interaction where a user can ask an LLM to play music, and the LLM can use `midichat` to fulfill the request. The LLM can also be aware of the user's input from a MIDI keyboard.
+
+## Gemini CLI Integration Example
+
+Once `midichat` is built and configured in `~/.gemini/settings.json`, you can prompt the Gemini CLI like this:
+
+```
+Play a Cm7 chord using the midichat MCP Server.
+```
+
+And your MIDI keyboard will be played by Gemini CLI!
