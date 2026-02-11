@@ -26,7 +26,13 @@ MidiChat transforms from a passive MCP tool server into an active, always-listen
 4. Basic terminal UI displays messages from system events (text rendering only, no interactivity yet)
 5. Project compiles with tokio, ratatui, crossterm, and claudius dependencies integrated
 
-**Status:** Pending
+**Plans:** 2 plans
+
+Plans:
+- [ ] 01-01-PLAN.md -- Dependency overhaul, module structure, and SystemEvent message types
+- [ ] 01-02-PLAN.md -- Actor infrastructure with terminal UI and graceful shutdown
+
+**Status:** Planning complete
 
 ---
 
@@ -79,7 +85,7 @@ MidiChat transforms from a passive MCP tool server into an active, always-listen
 
 | Phase | Status | Requirements | Success Criteria |
 |-------|--------|--------------|------------------|
-| 1 - Foundation & Architecture | Pending | Infrastructure | 5 criteria |
+| 1 - Foundation & Architecture | Planning complete | Infrastructure | 5 criteria |
 | 2 - MIDI Monitoring & Pause Detection | Pending | LOOP-01, LOOP-02 | 5 criteria |
 | 3 - Claude Integration & Conversation Loop | Pending | LOOP-03, LOOP-04, LOOP-05, LOOP-06, LOOP-07 | 5 criteria |
 
@@ -115,4 +121,4 @@ These will be addressed during `/gsd:plan-phase` if complexity emerges.
 
 ---
 
-*Last updated: 2026-02-11 after initial creation*
+*Last updated: 2026-02-11 after phase 1 planning*
