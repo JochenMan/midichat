@@ -6,50 +6,55 @@
 
 **Core Value:** Seamless, always-listening MIDI conversation with an AI — play something on your keyboard and get instant feedback and demonstrations without any manual triggering.
 
-**Current Focus:** Phase 1 (Foundation & Architecture) - Establishing actor-based architecture with message passing infrastructure
+**Current Focus:** Phase 2 (MIDI Monitoring & Pause Detection) - Implementing continuous MIDI monitoring with automatic pause detection
 
 ## Current Position
 
-**Phase:** 1 of 3 (Foundation & Architecture)
-**Plan:** 3 of 3 (estimated)
-**Status:** In progress
-**Progress:** [██████████████████████████] 100% (2/2 plans complete in phase 1)
+**Phase:** 2 of 3 (MIDI Monitoring & Pause Detection)
+**Plan:** 1 of 1 (completed)
+**Status:** Complete
+**Progress:** [██████████] 100%
 
 ### Active Requirements
-- Infrastructure phase (enables LOOP-01 through LOOP-07)
+- LOOP-02: MIDI monitoring continuously receives keyboard input
+- LOOP-03: Pause detection triggers after 1500ms silence
 
 ### Current Success Criteria
-1. ✅ SystemEvent message types defined for inter-actor communication
-2. ✅ Tokio multi-threaded runtime configured and spawning concurrent tasks
-3. ✅ Main orchestrator can spawn actor tasks and route messages via mpsc channels
-4. ✅ Basic terminal UI displays messages from system events
-5. ✅ Project compiles with tokio, ratatui, crossterm, and claudius dependencies integrated
+1. ✅ MIDI Monitor actor continuously receives MIDI events from connected keyboard
+2. ✅ App detects 1500ms pause after last note-off and emits UserFinishedPlaying event
+3. ✅ Terminal displays notification when pause detected (shows what user played)
+4. ✅ User can play notes, pause, and see "finished playing" indication without manual triggering
+5. ✅ Separate MIDI input/output ports prevent feedback loops
+6. ✅ Both actors (terminal UI + MIDI monitor) coexist and shut down cleanly
 
 ## Performance Metrics
 
 **Milestone:** v1 - Always-Listening Conversation Loop
 - Total phases: 3
-- Completed: 0
-- Remaining: 3
-- Progress: 0%
+- Completed: 2
+- Remaining: 1
+- Progress: 67%
 
 **Requirements:**
 - Total v1: 7
-- Completed: 0
-- In progress: 1 (LOOP-01: SystemEvent types)
-- Remaining: 6
+- Completed: 3 (LOOP-01: SystemEvent types, LOOP-02: MIDI monitoring, LOOP-03: Pause detection)
+- In progress: 0
+- Remaining: 4 (LOOP-04 through LOOP-07: Claude integration and conversation loop)
 
 **Velocity:**
-- Phases per session: N/A (no phases completed yet)
+- Phases per session: ~1-2 phases per session
 - Plans per phase: Target 1-3 (quick depth)
+- Average plan duration: 182 seconds (~3 minutes)
 - Phase 1 Plan 01 completed: 165 seconds, 2 tasks, 8 files
 - Phase 1 Plan 02 completed: 70 seconds, 3 tasks, 3 files
+- Phase 2 Plan 01 completed: 311 seconds, 3 tasks, 3 files
 
 **Recent Plans:**
 | Plan | Duration | Tasks | Files | Status |
 |------|----------|-------|-------|--------|
 | 01-01 | 165s | 2 | 8 (6 created, 2 modified) | ✅ Complete |
 | 01-02 | 70s | 3 | 3 (3 modified) | ✅ Complete |
+| 02-01 | 311s | 3 | 3 (1 created, 2 modified) | ✅ Complete |
 
 ## Accumulated Context
 
@@ -67,6 +72,10 @@
 | 2026-02-12 | Use CancellationToken instead of custom Arc<AtomicBool> | Standard Tokio pattern, cleaner API, better integration with select! | All actors can await cancellation signal uniformly |
 | 2026-02-12 | Single mpsc channel (capacity 32) with terminal UI as sole consumer | Centralized display logic, simpler routing than per-actor channels | All actors send to event_tx, only terminal_ui receives |
 | 2026-02-12 | TerminalGuard RAII pattern for panic-safe terminal restoration | Guarantees terminal cleanup even on panic (research pitfall #5) | Terminal always restored, no raw mode artifacts on crashes |
+| 2026-02-12 | Reuse existing midi.rs callback infrastructure for MIDI monitoring | setup_midi_collector already provides Arc<Mutex<MidiCollector>> bridge | Zero changes to midi.rs, preserved proven logic, simpler implementation |
+| 2026-02-12 | 100ms polling interval for pause detection | 1500ms pause threshold doesn't require sub-millisecond precision | Acceptable latency (~100-200ms), minimal CPU overhead |
+| 2026-02-12 | Keep MidiInputConnection alive until actor shutdown | Research pitfall #4: dropping connection stops callbacks immediately | Variable _conn_in lives until shutdown.cancelled() breaks loop |
+| 2026-02-12 | Send UserPlaying event once per playing session | Avoid spamming terminal UI with continuous status updates | Cleaner terminal output, is_playing flag prevents repeated emissions |
 
 ### Active TODOs
 
@@ -76,8 +85,12 @@
 - [x] Add claudius dependency for Claude API integration
 - [x] Set up Tokio runtime and actor spawning infrastructure (Plan 02)
 - [x] Implement terminal UI actor (Plan 02)
-- [ ] Implement MIDI monitor actor (Plan 03)
-- [ ] Integrate Claude API and conversation manager (Phase 2 or 3)
+- [x] Implement MIDI monitor actor with pause detection (Phase 2)
+- [x] Verify MIDI monitoring works with real keyboard (Phase 2)
+- [ ] Plan Phase 3: Claude Integration and Conversation Loop
+- [ ] Implement Conversation Manager actor
+- [ ] Integrate Claude API for musical conversation
+- [ ] Complete full conversation loop (play → pause → Claude → MIDI playback → repeat)
 
 ### Known Blockers
 
@@ -99,27 +112,26 @@ None currently identified.
 ### Last Session Summary
 
 **Date:** 2026-02-12
-**Agent:** `/gsd:execute-phase` executor (Plan 01-02)
+**Agent:** `/gsd:execute-phase` executor (Plan 02-01 continuation after human verification)
 **Activities:**
-- Implemented main orchestrator in src/main.rs with Tokio actor spawning
-- Created CancellationToken-based shutdown coordination (Ctrl+C and 'q' key)
-- Set up mpsc::channel<SystemEvent> with capacity 32 for message routing
-- Implemented terminal UI actor with ratatui scrolling display
-- Created TerminalGuard RAII pattern for panic-safe terminal restoration
-- Implemented tokio::select! event loop handling keyboard, messages, render ticks
-- User verified: terminal displays correctly, 'q' exits cleanly, terminal restored
-- Created 4 commits (orchestrator + UI + dependency fix + docs)
+- Continued execution of 02-01 after checkpoint:human-verify passed
+- User confirmed MIDI monitoring and pause detection working correctly
+- Created comprehensive SUMMARY.md with frontmatter, dependency graph, and self-check
+- Updated STATE.md to reflect Phase 2 completion
+- Recorded decisions about MIDI infrastructure reuse and pause detection parameters
+- Created 2 feature commits + 1 docs commit
 
-**Outcome:** Plan 01-02 complete. Working end-to-end application with actor communication demonstrated.
+**Outcome:** Phase 2 Plan 01 complete. MIDI Monitor actor successfully integrated, pause detection working, ready for Claude integration.
 
-**Stopped At:** Completed 01-02-PLAN.md execution
+**Stopped At:** Completed 02-01-PLAN.md execution and SUMMARY.md creation
 
 ### Next Session Goals
 
-1. Continue Phase 1: Execute Plan 03 (MIDI monitor actor integration)
-2. Wire MIDI input into actor infrastructure
-3. Implement pause detection and UserFinishedPlaying event emission
-4. Test full MIDI → SystemEvent → Terminal UI flow
+1. Plan Phase 3: Claude Integration and Conversation Loop
+2. Research Claude API integration patterns with claudius library
+3. Design Conversation Manager actor
+4. Implement full conversation loop: MIDI input → pause detection → Claude API → response display → MIDI playback
+5. Verify complete v1 always-listening conversation loop works end-to-end
 
 ### Context for Future Agents
 
@@ -130,9 +142,9 @@ None currently identified.
 - Claude API is stateless; app maintains full conversation history
 
 **Implementation priorities:**
-- Phase 1: Prove actors can communicate
-- Phase 2: Prove pause detection works (1500ms threshold to start)
-- Phase 3: Prove full loop works (play → pause → Claude → display → repeat)
+- ✅ Phase 1: Prove actors can communicate
+- ✅ Phase 2: Prove pause detection works (1500ms threshold)
+- [ ] Phase 3: Prove full loop works (play → pause → Claude → MIDI playback → repeat)
 
 **Watch for:**
 - MIDI callback blocking (must be lock-free)
