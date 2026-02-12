@@ -143,11 +143,21 @@ impl TerminalState {
     /// Render terminal state to frame.
     fn render(&mut self, frame: &mut Frame, area: Rect) {
         let viewport_height = area.height as usize;
-        let total_lines = self.lines.len();
+        let area_width = area.width as usize;
 
-        // Auto-scroll to bottom
-        if total_lines > viewport_height {
-            self.scroll_offset = (total_lines - viewport_height) as u16;
+        // Count wrapped lines (each logical line may wrap to multiple visual lines)
+        let total_visual_lines: usize = self.lines.iter().map(|line| {
+            let line_width: usize = line.spans.iter().map(|s| s.content.len()).sum();
+            if area_width == 0 {
+                1
+            } else {
+                (line_width / area_width) + 1
+            }
+        }).sum();
+
+        // Auto-scroll to bottom using visual line count
+        if total_visual_lines > viewport_height {
+            self.scroll_offset = (total_visual_lines - viewport_height) as u16;
         } else {
             self.scroll_offset = 0;
         }
@@ -161,30 +171,35 @@ impl TerminalState {
 }
 
 /// Format MusicalEvent vec into human-readable summary.
+/// Filters out short rests (< 500ms) that are artifacts of the 100ms polling interval.
 fn format_musical_events(events: &[MusicalEvent]) -> String {
     if events.is_empty() {
         return "nothing".to_string();
     }
 
-    let mut summary = String::new();
-    for (i, event) in events.iter().enumerate() {
-        if i > 0 {
-            summary.push_str(", ");
-        }
+    let mut parts: Vec<String> = Vec::new();
+    for event in events {
         match event {
             MusicalEvent::Notes { notes, duration_ms } => {
                 if notes.len() == 1 {
-                    summary.push_str(&format!("note {} ({}ms)", notes[0], duration_ms));
+                    parts.push(format!("note {} ({}ms)", notes[0], duration_ms));
                 } else {
-                    summary.push_str(&format!("chord {:?} ({}ms)", notes, duration_ms));
+                    parts.push(format!("chord {:?} ({}ms)", notes, duration_ms));
                 }
             }
             MusicalEvent::Rest { duration_ms } => {
-                summary.push_str(&format!("rest ({}ms)", duration_ms));
+                // Only show rests >= 500ms — shorter ones are polling artifacts
+                if *duration_ms >= 500 {
+                    parts.push(format!("rest ({}ms)", duration_ms));
+                }
             }
         }
     }
-    summary
+    if parts.is_empty() {
+        "some notes".to_string()
+    } else {
+        parts.join(", ")
+    }
 }
 
 /// Terminal UI actor main loop.
