@@ -7,8 +7,8 @@
 
 ### Conversation Loop
 
-- [ ] **LOOP-01**: App continuously monitors MIDI input without manual triggering
-- [ ] **LOOP-02**: App detects when user stops playing (pause detection)
+- [x] **LOOP-01**: App continuously monitors MIDI input without manual triggering
+- [x] **LOOP-02**: App detects when user stops playing (pause detection)
 - [ ] **LOOP-03**: When pause detected, app automatically sends musical events to Claude
 - [ ] **LOOP-04**: Claude's text response streams into terminal in real-time
 - [ ] **LOOP-05**: Full cycle repeats automatically: play → AI responds → play again — no manual steps
@@ -56,8 +56,8 @@
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| LOOP-01 | Phase 2 | Pending |
-| LOOP-02 | Phase 2 | Pending |
+| LOOP-01 | Phase 2 | ✓ Complete |
+| LOOP-02 | Phase 2 | ✓ Complete |
 | LOOP-03 | Phase 3 | Pending |
 | LOOP-04 | Phase 3 | Pending |
 | LOOP-05 | Phase 3 | Pending |
