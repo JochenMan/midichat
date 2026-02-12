@@ -47,11 +47,11 @@ Plans:
 - LOOP-02: App detects when user stops playing (pause detection)
 
 **Success Criteria:**
-1. ✅ MIDI Monitor actor continuously receives MIDI events from connected keyboard
-2. ✅ App detects 1500ms pause after last note-off and emits UserFinishedPlaying event
-3. ✅ Terminal displays notification when pause detected (confirms detection working)
-4. ✅ User can play notes, pause, and see "finished playing" indication without manual triggering
-5. ✅ MIDI event filtering prevents app from hearing its own output (feedback loop prevention)
+1. MIDI Monitor actor continuously receives MIDI events from connected keyboard
+2. App detects 1500ms pause after last note-off and emits UserFinishedPlaying event
+3. Terminal displays notification when pause detected (confirms detection working)
+4. User can play notes, pause, and see "finished playing" indication without manual triggering
+5. MIDI event filtering prevents app from hearing its own output (feedback loop prevention)
 
 **Plans:** 1 plan
 
@@ -71,7 +71,7 @@ Plans:
 **Requirements:**
 - LOOP-03: When pause detected, app automatically sends musical events to Claude
 - LOOP-04: Claude's text response streams into terminal in real-time
-- LOOP-05: Full cycle repeats automatically: play → AI responds → play again (no manual steps)
+- LOOP-05: Full cycle repeats automatically: play -> AI responds -> play again (no manual steps)
 - LOOP-06: App drives conversation with Claude API (not passive MCP server)
 - LOOP-07: Terminal displays flowing conversation (user's playing + AI responses)
 
@@ -82,7 +82,13 @@ Plans:
 4. After AI responds, user can immediately play again and cycle repeats without any manual action
 5. Conversation maintains context across multiple play-pause-respond cycles within a session
 
-**Status:** Pending
+**Plans:** 2 plans
+
+Plans:
+- [ ] 03-01-PLAN.md -- Conversation manager actor with Claude streaming and event forwarding
+- [ ] 03-02-PLAN.md -- Orchestrator wiring with dual-channel topology and end-to-end verification
+
+**Status:** In Progress
 
 ---
 
@@ -90,9 +96,9 @@ Plans:
 
 | Phase | Status | Requirements | Success Criteria |
 |-------|--------|--------------|------------------|
-| 1 - Foundation & Architecture | ✓ Complete | Infrastructure | 5 criteria |
-| 2 - MIDI Monitoring & Pause Detection | ✓ Complete | LOOP-01, LOOP-02 | 5 criteria |
-| 3 - Claude Integration & Conversation Loop | Pending | LOOP-03, LOOP-04, LOOP-05, LOOP-06, LOOP-07 | 5 criteria |
+| 1 - Foundation & Architecture | Complete | Infrastructure | 5 criteria |
+| 2 - MIDI Monitoring & Pause Detection | Complete | LOOP-01, LOOP-02 | 5 criteria |
+| 3 - Claude Integration & Conversation Loop | In Progress | LOOP-03, LOOP-04, LOOP-05, LOOP-06, LOOP-07 | 5 criteria |
 
 **Overall Progress:** 2/3 phases complete (67%)
 
@@ -126,4 +132,4 @@ These will be addressed during `/gsd:plan-phase` if complexity emerges.
 
 ---
 
-*Last updated: 2026-02-12 after phase 2 execution complete*
+*Last updated: 2026-02-12 after phase 3 planning complete*
