@@ -13,9 +13,21 @@ pub struct MidiConfig {
     pub input_port: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct ClaudeConfig {
     pub api_key: String,
+    pub model: Option<String>,
+    pub max_tokens: Option<u32>,
+}
+
+impl std::fmt::Debug for ClaudeConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClaudeConfig")
+            .field("api_key", &"***REDACTED***")
+            .field("model", &self.model)
+            .field("max_tokens", &self.max_tokens)
+            .finish()
+    }
 }
 
 pub fn load_config() -> Option<Config> {
