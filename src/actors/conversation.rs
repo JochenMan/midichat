@@ -38,11 +38,11 @@ pub async fn run(
         }
     };
 
-    // Parse model configuration (default to Sonnet 3.7 latest)
+    // Parse model configuration (default to Sonnet 4.5)
     let model = if let Some(model_str) = &claude_config.model {
         parse_model(model_str)
     } else {
-        Model::Known(KnownModel::Claude37SonnetLatest)
+        Model::Custom("claude-sonnet-4-5-20250929".to_string())
     };
 
     // Max tokens configuration (default to 1024)
@@ -226,17 +226,18 @@ Response style:
 
 /// Parse model string into claudius Model enum.
 ///
-/// Supports common model names, defaults to Sonnet 3.7 latest on unknown.
+/// Supports common model names and full model IDs. Defaults to Sonnet 4.5.
 fn parse_model(model_str: &str) -> Model {
     match model_str.to_lowercase().as_str() {
-        "opus" | "opus-4" | "claude-4-opus" => Model::Known(KnownModel::Claude4Opus20250514),
-        "sonnet" | "sonnet-4" | "claude-4-sonnet" => Model::Known(KnownModel::Claude4Sonnet20250514),
-        "sonnet-3.7" | "claude-3-7-sonnet" => Model::Known(KnownModel::Claude37SonnetLatest),
-        "sonnet-3.5" | "claude-3-5-sonnet" => Model::Known(KnownModel::Claude35SonnetLatest),
-        "haiku" | "haiku-3.5" | "claude-3-5-haiku" => Model::Known(KnownModel::Claude35HaikuLatest),
+        "sonnet" | "sonnet-4.5" => Model::Custom("claude-sonnet-4-5-20250929".to_string()),
+        "haiku" | "haiku-4.5" => Model::Custom("claude-haiku-4-5-20251001".to_string()),
+        "opus" | "opus-4.6" => Model::Custom("claude-opus-4-6".to_string()),
+        "sonnet-4" => Model::Known(KnownModel::ClaudeSonnet420250514),
+        "opus-4" => Model::Known(KnownModel::ClaudeOpus40),
+        "haiku-3.5" => Model::Known(KnownModel::Claude35HaikuLatest),
         _ => {
-            eprintln!("Unknown model '{}', defaulting to Sonnet 3.7", model_str);
-            Model::Known(KnownModel::Claude37SonnetLatest)
+            // Treat as a full model ID string (e.g., "claude-sonnet-4-5-20250929")
+            Model::Custom(model_str.to_string())
         }
     }
 }
