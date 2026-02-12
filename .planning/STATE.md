@@ -1,6 +1,6 @@
 # Project State: MidiChat
 
-**Last Updated:** 2026-02-11
+**Last Updated:** 2026-02-12
 
 ## Project Reference
 
@@ -11,19 +11,19 @@
 ## Current Position
 
 **Phase:** 1 of 3 (Foundation & Architecture)
-**Plan:** 2 of 3 (estimated)
+**Plan:** 3 of 3 (estimated)
 **Status:** In progress
-**Progress:** `[░░░░░░░░░░░░░░░░░░░░]` 0% (0/3 phases complete, 1/3 plans in phase 1)
+**Progress:** [██████████████████████████] 100% (2/2 plans complete in phase 1)
 
 ### Active Requirements
 - Infrastructure phase (enables LOOP-01 through LOOP-07)
 
 ### Current Success Criteria
 1. ✅ SystemEvent message types defined for inter-actor communication
-2. Tokio multi-threaded runtime configured and spawning concurrent tasks
-3. Main orchestrator can spawn actor tasks and route messages via mpsc channels
-4. Basic terminal UI displays messages from system events
-5. ✅ Project compiles with tokio, ratatui, crossterm, and claudius dependencies integrated (pending verification)
+2. ✅ Tokio multi-threaded runtime configured and spawning concurrent tasks
+3. ✅ Main orchestrator can spawn actor tasks and route messages via mpsc channels
+4. ✅ Basic terminal UI displays messages from system events
+5. ✅ Project compiles with tokio, ratatui, crossterm, and claudius dependencies integrated
 
 ## Performance Metrics
 
@@ -42,12 +42,14 @@
 **Velocity:**
 - Phases per session: N/A (no phases completed yet)
 - Plans per phase: Target 1-3 (quick depth)
-- Phase 1 Plan 01 completed: 165 seconds, 2 tasks, 6 files created
+- Phase 1 Plan 01 completed: 165 seconds, 2 tasks, 8 files
+- Phase 1 Plan 02 completed: 70 seconds, 3 tasks, 3 files
 
 **Recent Plans:**
 | Plan | Duration | Tasks | Files | Status |
 |------|----------|-------|-------|--------|
 | 01-01 | 165s | 2 | 8 (6 created, 2 modified) | ✅ Complete |
+| 01-02 | 70s | 3 | 3 (3 modified) | ✅ Complete |
 
 ## Accumulated Context
 
@@ -62,6 +64,9 @@
 | 2026-02-11 | Preserve all MIDI functionality in dedicated modules | Proven MIDI logic should not be rewritten | Zero regression risk for MIDI features |
 | 2026-02-11 | Create SystemEvent enum with typed variants | Type-safe message passing enables compiler-enforced actor contracts | All actors communicate via this enum, no dynamic dispatch |
 | 2026-02-11 | Add ClaudeConfig to config.toml | Keeps all application configuration in one place | Claude API key configurable without environment variables |
+| 2026-02-12 | Use CancellationToken instead of custom Arc<AtomicBool> | Standard Tokio pattern, cleaner API, better integration with select! | All actors can await cancellation signal uniformly |
+| 2026-02-12 | Single mpsc channel (capacity 32) with terminal UI as sole consumer | Centralized display logic, simpler routing than per-actor channels | All actors send to event_tx, only terminal_ui receives |
+| 2026-02-12 | TerminalGuard RAII pattern for panic-safe terminal restoration | Guarantees terminal cleanup even on panic (research pitfall #5) | Terminal always restored, no raw mode artifacts on crashes |
 
 ### Active TODOs
 
@@ -69,9 +74,10 @@
 - [x] Define SystemEvent message types for actor communication
 - [x] Integrate ratatui for terminal UI rendering (dependency added)
 - [x] Add claudius dependency for Claude API integration
-- [ ] Set up Tokio runtime and actor spawning infrastructure (Plan 02)
-- [ ] Implement terminal UI actor (Plan 02)
-- [ ] Implement MIDI monitor actor (Plan 02 or 03)
+- [x] Set up Tokio runtime and actor spawning infrastructure (Plan 02)
+- [x] Implement terminal UI actor (Plan 02)
+- [ ] Implement MIDI monitor actor (Plan 03)
+- [ ] Integrate Claude API and conversation manager (Phase 2 or 3)
 
 ### Known Blockers
 
@@ -92,27 +98,28 @@ None currently identified.
 
 ### Last Session Summary
 
-**Date:** 2026-02-11
-**Agent:** `/gsd:execute-phase` executor (Plan 01-01)
+**Date:** 2026-02-12
+**Agent:** `/gsd:execute-phase` executor (Plan 01-02)
 **Activities:**
-- Restructured monolithic MCP codebase into modular architecture
-- Removed all MCP infrastructure (rmcp, schemars, ServerHandler, tool macros)
-- Created module structure: types.rs, midi.rs, config.rs, events.rs, actors/
-- Preserved all MIDI functionality (MusicalEvent, collapse_between_rests, etc.)
-- Defined SystemEvent enum for inter-actor communication
-- Updated dependencies: added tokio-util, ratatui, crossterm, claudius, futures
-- Created 2 commits (module restructure + SystemEvent definition)
+- Implemented main orchestrator in src/main.rs with Tokio actor spawning
+- Created CancellationToken-based shutdown coordination (Ctrl+C and 'q' key)
+- Set up mpsc::channel<SystemEvent> with capacity 32 for message routing
+- Implemented terminal UI actor with ratatui scrolling display
+- Created TerminalGuard RAII pattern for panic-safe terminal restoration
+- Implemented tokio::select! event loop handling keyboard, messages, render ticks
+- User verified: terminal displays correctly, 'q' exits cleanly, terminal restored
+- Created 4 commits (orchestrator + UI + dependency fix + docs)
 
-**Outcome:** Plan 01-01 complete. Foundation architecture ready for actor implementation.
+**Outcome:** Plan 01-02 complete. Working end-to-end application with actor communication demonstrated.
 
-**Stopped At:** Completed 01-01-PLAN.md execution
+**Stopped At:** Completed 01-02-PLAN.md execution
 
 ### Next Session Goals
 
-1. Continue Phase 1: Execute Plan 02 (actor spawning infrastructure + terminal UI)
-2. Implement Tokio runtime setup and message routing
-3. Create basic terminal UI actor with ratatui
-4. Test actor communication via SystemEvent messages
+1. Continue Phase 1: Execute Plan 03 (MIDI monitor actor integration)
+2. Wire MIDI input into actor infrastructure
+3. Implement pause detection and UserFinishedPlaying event emission
+4. Test full MIDI → SystemEvent → Terminal UI flow
 
 ### Context for Future Agents
 
