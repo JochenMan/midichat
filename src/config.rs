@@ -13,7 +13,7 @@ pub struct MidiConfig {
     pub input_port: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct ClaudeConfig {
     pub api_key: String,
     pub model: Option<String>,

@@ -47,6 +47,7 @@ impl Drop for TerminalGuard {
 struct TerminalState {
     lines: Vec<Line<'static>>,
     scroll_offset: u16,
+    in_claude_response: bool,
 }
 
 impl TerminalState {
@@ -54,6 +55,7 @@ impl TerminalState {
         Self {
             lines: Vec::new(),
             scroll_offset: 0,
+            in_claude_response: false,
         }
     }
 
@@ -75,34 +77,47 @@ impl TerminalState {
                     format!("User played: {}", summary),
                     Style::default().fg(Color::Cyan),
                 );
+                // Reset Claude response flag (we're now showing user input)
+                self.in_claude_response = false;
             }
             SystemEvent::UserPlaying => {
                 self.append_line(
                     "User is playing...".to_string(),
                     Style::default().fg(Color::Gray),
                 );
+                self.in_claude_response = false;
             }
             SystemEvent::ClaudeStreamDelta { delta } => {
-                // For streaming: append to last line or create new one
-                if self.lines.is_empty() {
-                    self.append_line(delta, Style::default().fg(Color::Green));
+                // If starting a new Claude response, add prefix
+                if !self.in_claude_response {
+                    self.append_line(
+                        format!("Claude: {}", delta),
+                        Style::default().fg(Color::Green),
+                    );
+                    self.in_claude_response = true;
                 } else {
                     // Append to last line
-                    let last_idx = self.lines.len() - 1;
-                    let existing = &self.lines[last_idx];
-                    let mut text = String::new();
-                    for span in &existing.spans {
-                        text.push_str(&span.content);
+                    if !self.lines.is_empty() {
+                        let last_idx = self.lines.len() - 1;
+                        let existing = &self.lines[last_idx];
+                        let mut text = String::new();
+                        for span in &existing.spans {
+                            text.push_str(&span.content);
+                        }
+                        text.push_str(&delta);
+                        self.lines[last_idx] = Line::from(vec![
+                            Span::styled(text, Style::default().fg(Color::Green))
+                        ]);
+                    } else {
+                        // Shouldn't happen, but handle gracefully
+                        self.append_line(delta, Style::default().fg(Color::Green));
                     }
-                    text.push_str(&delta);
-                    self.lines[last_idx] = Line::from(vec![
-                        Span::styled(text, Style::default().fg(Color::Green))
-                    ]);
                 }
             }
             SystemEvent::ClaudeResponseComplete => {
-                // Finalize streaming - add newline by starting fresh line
+                // Finalize streaming - add blank line separator for visual breathing room
                 self.append_line("".to_string(), Style::default());
+                self.in_claude_response = false;
             }
             SystemEvent::ClaudeError { error } => {
                 self.append_line(
