@@ -1,280 +1,276 @@
 # Project Research Summary
 
-**Project:** MidiChat
-**Domain:** Real-time MIDI-AI Music Teaching
-**Researched:** 2026-02-11
-**Confidence:** MEDIUM-HIGH
+**Project:** MidiChat v2 — Tool Use and Chord Recognition
+**Domain:** AI-Powered MIDI Music Education Application
+**Researched:** 2026-02-13
+**Confidence:** HIGH
 
 ## Executive Summary
 
-MidiChat is a terminal-based, always-listening AI music teacher that analyzes MIDI keyboard input and provides conversational coaching through Claude. This product combines real-time MIDI processing, asynchronous API communication, and terminal UI rendering—three independent concurrent systems that must coordinate without blocking each other. The recommended approach uses the actor model with Tokio (spawning independent tasks for MIDI monitoring, conversation management, and UI rendering that communicate via message passing), ratatui for terminal UI, and claudius for Claude API integration with streaming support.
+MidiChat v2 adds two transformative capabilities to the existing always-listening MIDI conversation app: Claude-driven MIDI playback via tool use, and intelligent chord recognition with display. The existing v1 foundation (actor-based architecture with Tokio, claudius 0.16.0 streaming, midir MIDI monitoring, ratatui terminal UI) provides a solid platform that requires minimal changes. The key technical insight is that claudius 0.16.0 already supports tool use through streaming events (ContentBlockStart, InputJsonDelta, ContentBlockStop), requiring only the addition of schemars for JSON schema generation and music-note for chord identification.
 
-The architecture is well-established: concurrent tasks (actors) connected by bounded channels, with pause detection triggering API calls and responses streaming back for both text display and MIDI playback. The critical technical challenges are: (1) detecting musical phrase boundaries without cutting users off mid-performance (adaptive pause detection starting at 1500ms threshold), (2) maintaining MIDI timing accuracy during async API calls (lock-free ring buffers in callbacks, separate timing threads), (3) preventing MIDI feedback loops where the AI responds to its own output (event filtering), and (4) managing LLM context growth as musical data accumulates (compress MIDI to music theory notation, implement sliding window).
+The recommended approach treats tool execution as a synchronous inline operation within the streaming loop, not a separate async actor. When Claude decides to demonstrate a chord, the streaming loop receives ToolUse events, accumulates the JSON input, executes the MIDI playback directly via play_musical_events(), and returns a tool_result to continue the conversation. Chord recognition runs as a pure function in two locations: Terminal UI for immediate display ("You played: Dm7"), and Conversation Manager to enrich Claude's input with human-readable chord context. This dual-purpose pattern avoids architectural complexity while delivering immediate user value.
 
-Key risks center on real-time audio discipline: MIDI callbacks must be lock-free and allocation-free or events will drop under load. The existing code violates this (uses Mutex locks and Vec allocations in callbacks) and must be refactored early. Secondary risks include context explosion (musical JSON is verbose—hits token limits after 10-15 turns without compression) and poor musical representation (raw MIDI numbers vs music theory concepts reduces teaching effectiveness). These are manageable with proper architecture and music theory layer.
+The primary risk is MIDI feedback loops where Claude's output is captured as user input, creating an infinite cycle. This is prevented through port separation (distinct input and output MIDI connections) or source tracking flags. Secondary risks include missing tool use stream events (must handle ALL ContentBlockDelta variants, not just TextDelta), incomplete tool loops (must send tool_result back to Claude), and blocking I/O stuttering the streaming display (wrap MIDI output in spawn_blocking). All risks have well-documented mitigation strategies from official Claude API documentation and existing production patterns.
 
 ## Key Findings
 
 ### Recommended Stack
 
-The stack is mature and battle-tested for this use case. **Tokio 1.46+** provides the async runtime for concurrent MIDI monitoring, API calls, and UI rendering. **ratatui 0.30+** (successor to archived tui-rs) offers sub-millisecond terminal rendering with async compatibility. **crossterm 0.29+** provides cross-platform terminal manipulation with async event streams. **claudius 0.16+** is the most comprehensive Rust SDK for Anthropic's API, with native streaming support and agent framework. **tokio::sync::mpsc** channels enable message passing between actors. **tracing** provides structured logging essential for debugging async flows.
+The v2 milestone requires only two new dependencies: schemars 1.2.1 for generating JSON schemas from Rust types, and music-note 0.1.12 for MIDI note to chord name conversion. No upgrade of existing dependencies is needed.
 
 **Core technologies:**
-- **Tokio (multi-threaded runtime):** Async runtime for concurrent MIDI, API, UI tasks without blocking
-- **ratatui + crossterm:** Modern TUI library (18.2k stars) with immediate-mode rendering and async event handling
-- **claudius:** Complete Claude SDK with streaming, tool support, type-safe APIs
-- **tokio::sync::mpsc:** Bounded channels for inter-actor messaging with backpressure
-- **tracing:** Structured logging with span tracking for async systems
+- **schemars 1.2.1**: JSON Schema generation from Rust types — Official tool for auto-generating schemas that match serde serialization; enables type-safe tool definitions for Claude API via `#[derive(JsonSchema)]` on tool input structs
+- **music-note 0.1.12**: MIDI chord recognition — Direct API for chord identification from MIDI note arrays with `Chord::from_midi()`, returns chord names like "Dm7" or "C/E" for inversions; purpose-built for this exact use case with active maintenance
+- **claudius 0.16.0**: (Already present, NO upgrade needed) — Existing version fully supports tool use via ToolUnionParam::CustomTool and streaming events; v0.18.0 available but not required
+- **serde_json 1.0**: (Already present) — Sufficient for tool schema definitions and value manipulation
+- **tokio 1.46**: (Already present) — Async runtime for claudius tool callbacks and spawn_blocking for MIDI I/O
 
-**Critical version notes:** Use dotenvy (not dotenv—unmaintained since 2020, has security advisory). Ratatui 0.30+ required (major API reorganization). Multi-threaded tokio runtime recommended despite slight overhead (handles concurrent I/O more naturally).
+**Integration pattern:** Tool schemas defined with schemars derive macros → passed to claudius as ToolParam with serde_json::Value → tool input streamed via InputJsonDelta events → parsed and executed inline → music-note identifies chord names for both display and Claude context enrichment.
 
 ### Expected Features
 
-The core value proposition is "always-listening conversational music teacher"—no lesson structure, just play and get intelligent feedback. This requires seamless pause detection, real-time MIDI monitoring, and streaming Claude responses that interleave text with MIDI demonstrations.
+Research distinguishes between table stakes (users expect), differentiators (competitive advantage), and anti-features (commonly requested but problematic). The MVP focuses on the five P1 features that deliver core value without over-engineering.
 
 **Must have (table stakes):**
-- Real-time MIDI input detection — every music teaching tool has this
-- Pause/silence detection — users expect automatic "I'm done" triggering
-- Note/chord recognition — must identify what was played
-- Immediate feedback — standard in AI teaching tools (ROLI, MuseFlow)
-- Text theory explanations — table stakes for teaching
-- MIDI playback demonstrations — universal in music teaching software
-- Practice session continuity — conversation state across turns
+- **Chord name display (basic)** — Users need to know what they played; just chord symbol like "Dm7" without voicing details (essential for learning)
+- **Tool use streaming visibility** — Show when Claude calls play_chord tool during streaming; without this, sudden playback feels jarring
+- **Prevent MIDI feedback loops** — Critical reliability feature; app monitors input but also sends output via tools, must filter self-generated events
+- **Non-blocking chord playback** — Chord plays in background while conversation continues (standard async pattern)
+- **Tool result in conversation** — Claude sees confirmation of playback ("Played Dm7") so it can reference what it demonstrated
 
-**Should have (competitive advantage):**
-- Always-listening conversational flow — NO "start recording" button (core differentiator)
-- Jazz theory coaching — underserved market (most tools are classical/pop focused)
-- Terminal-native interface — musicians already work in terminal, no GUI context switch
-- Free-form practice analysis — analyze exploration, not drill completion
-- Contextual demonstrations — play examples in user's current key/context
-- Multi-chord progression analysis — recognize sequences (ii-V-I, circle of 5ths)
+**Should have (competitive differentiators):**
+- **Fine-grained tool streaming** — Set eager_input_streaming: true to show parameters streaming in before playback (reduces perceived latency, Anthropic feature)
+- **Context-aware chord display** — Show "ii7 in C major" instead of just "Dm7"; requires key detection, high educational value for jazz students
+- **Voicing-aware playback** — Claude specifies inversions/voicings in tool input (root position, drop-2, etc.); much more educational but high complexity
 
 **Defer (v2+):**
-- Visual piano roll/staff notation — breaks terminal philosophy, massive complexity
-- Session recording/replay — scope creep, shifts from live learning to archival
-- Gamification/scoring — reduces intrinsic motivation for jazz learners
-- Structured lesson plans — contradicts free-form coaching value prop
-
-**Anti-features to avoid:** Rigid curriculum, drill-based scoring, GUI widgets, voice synthesis (adds latency and complexity).
+- **Sequence/melody playback** — Chords = single event, sequences = state machine with timing complexity and context window explosion
+- **Real-time chord recognition during playing** — Conflicts with 1500ms pause detection; post-pause only matches conversation flow
+- **Bidirectional MIDI routing** — Feedback loop nightmare requiring complex state tracking; one-way output sufficient
 
 ### Architecture Approach
 
-The standard architecture for this domain is the **actor model**: independent tokio tasks (actors) for MIDI monitoring, conversation management, and terminal UI, coordinated via message passing through bounded mpsc channels. A central orchestrator spawns actors and routes SystemEvent messages between them. MIDI monitoring runs continuously with a pause detector (timer-based, checking elapsed time since last note-off). When pause threshold exceeded, system extracts musical events and sends to conversation manager, which formats them and calls Claude API with full conversation history (stateless API pattern). Responses stream back with text for terminal display and optional MIDI events for playback.
+Integration leverages the existing actor architecture (MIDI Monitor → Conversation Manager → Terminal UI via mpsc channels). New functionality slots into existing actors rather than adding new ones, minimizing architectural changes.
 
 **Major components:**
-1. **MIDI Monitor Actor** — runs midir callback, tracks active notes, detects pauses, emits UserFinishedPlaying events
-2. **Conversation Manager Actor** — maintains message history, calls Claude API with streaming, parses responses
-3. **Terminal UI Actor** — renders with ratatui, handles keyboard input, displays messages/MIDI activity using tokio::select! for non-blocking events
-4. **Main Orchestrator** — spawns actors, routes SystemEvents between them, coordinates shutdown
-5. **Pause Detector** — integrated into MIDI Monitor, timer-based (1500ms default threshold)
+1. **Conversation Manager (enhanced)** — Owns tool use loop within existing Claude streaming; handles ContentBlockStart/Delta/Stop events, accumulates InputJsonDelta into complete JSON, executes MIDI playback synchronously via direct call to play_musical_events(), constructs tool_result blocks, and continues streaming
+2. **Chord Recognition (new pure function)** — src/chord.rs provides recognize_chords_in_events() called from two locations: Terminal UI for display and Conversation Manager for enriching Claude input; pattern-matches MIDI intervals against known chord structures, detects inversions by trying all rotations
+3. **MIDI Output (existing, newly wired)** — midi.rs play_musical_events() already exists but wasn't connected to actors; passed as MidiOutputConnection to Conversation Manager for direct synchronous calls during tool execution (Option A: simple, no new actor needed)
 
-**Critical patterns:**
-- **Actor handles:** Each actor has a handle with mpsc sender for command messages
-- **Event-driven pause detection:** Timer checks elapsed time since last note-off, emits event on threshold
-- **Stateless API with full history:** Claude API requires sending complete conversation history on every request (implement sliding window for long sessions)
-- **Async TUI with tokio::select!:** UI event loop handles keyboard, render ticks, and system messages concurrently
-- **Lock-free MIDI callback:** Use ringbuf or try_lock pattern, never block in callback
+**Data flow:** User plays → MIDI Monitor detects pause → UserFinishedPlaying event → Conversation Manager receives event → recognize chords → format for Claude including chord names → stream API call with tool definition → Claude streams text + ToolUse blocks → accumulate InputJsonDelta → ContentBlockStop triggers synchronous play_musical_events() → add tool_result to history → stream continues with Claude's follow-up text → Terminal UI displays complete response.
+
+**Critical pattern:** Tool execution is synchronous and inline within the streaming loop, not spawned as separate task. MIDI playback blocks for 200-2000ms (acceptable for chord duration) wrapped in spawn_blocking to avoid stuttering terminal display. Stream processing naturally pauses waiting for tool completion, then continues when tool_result is added to history.
 
 ### Critical Pitfalls
 
-1. **Naive pause detection truncates phrases** — Fixed thresholds (e.g., 500ms) cut off slow playing or lag on fast playing. Musical phrasing is context-dependent. **Solution:** Adaptive thresholds starting at 1500ms, adjust based on recent tempo, allow brief pauses within phrases. Start simple, add sophistication if users complain.
+The research identified nine specific pitfalls with concrete prevention strategies. The top five that directly impact core functionality:
 
-2. **MIDI timing corruption during async API calls** — API latency (500-2000ms) causes event buffering. The existing code uses `thread::sleep()` during playback, blocking entire thread and preventing concurrent MIDI input. **Solution:** Separate MIDI I/O into dedicated threads, store events with relative timing (delta between events, not absolute timestamps), use tokio::time::sleep instead of blocking sleep, implement lock-free ring buffer for event collection.
+1. **MIDI Feedback Loop (Claude Hears Its Own Output)** — Claude plays chord via output → monitor picks it up as input → sends to Claude as "user played this" → infinite loop. **Prevention:** Use separate virtual MIDI ports for input vs. output, OR track is_outputting flag with AtomicBool to gate input processing. **Must address in MIDI output implementation phase.**
 
-3. **MIDI feedback loop (AI hears itself)** — AI plays notes via MIDI output, which routes back to input (virtual cables, monitoring mode). System responds to its own output, creating infinite loop. **Solution:** Track outgoing note-ons in 100-500ms buffer, filter incoming events that match recently sent notes, use separate virtual ports for input/output, document safe routing patterns.
+2. **Missing Tool Use Stream Events** — Current code only handles TextDelta, silently drops ToolUse events in `_ => {}` catch-all. **Prevention:** Explicitly match ContentBlockStart (track block type), ContentBlockDelta::InputJsonDelta (accumulate JSON string), ContentBlockStop (parse complete JSON and execute tool). **Critical for tool use phase.**
 
-4. **LLM context explosion from musical data** — Musical JSON is verbose (200+ tokens per chord progression). After 10-15 turns, sending 50KB+ conversation history, hitting token limits and spiking costs. **Solution:** Multi-level memory (immediate: last 2-3 turns full detail, episodic: summarize earlier, semantic: extract patterns), compress MIDI to music theory notation (ABC, roman numerals vs raw numbers), implement sliding window at 50-60% of context limit.
+3. **No Tool Result Response (Conversation Breaks)** — Execute tool but forget to send tool_result back → Claude never responds → dead air. **Prevention:** Implement full multi-turn loop: tool_use → tool_result → final response; add tool_result block to history before stream continues. **Critical for tool use phase.**
 
-5. **Real-time audio violations in MIDI callback** — Current code locks Mutex and pushes to Vec in midir callback. Under load (fast playing), this blocks/allocates, causing dropped events. **Solution:** Lock-free SPSC ring buffer (single producer from MIDI, single consumer from main thread), use try_push that drops on full rather than blocking, never allocate in callback, verify with assert_no_alloc crate.
+4. **Blocking MIDI I/O Stalls Streaming Display** — MIDI output is blocking I/O; calling in streaming loop blocks for 50-200ms → text stutters → poor UX. **Prevention:** Wrap play_musical_events() in tokio::task::spawn_blocking OR use separate MIDI output actor. **Must address in MIDI output implementation.**
 
-6. **Streaming responses not truly streaming** — Implementing LLM streaming but buffering entire response before MIDI playback starts. User sees partial text but doesn't hear music until complete. **Solution:** Design for streaming structured data from start—use newline-delimited JSON events, play complete events as they arrive, implement interrupt/resume pattern for user to stop mid-playback.
+5. **Inversion Detection Missing (Voicing Confusion)** — User plays C/E (first inversion), system identifies "E minor" (lowest note as root) → wrong analysis. **Prevention:** Calculate intervals, try all rotations to find root position, detect inversion number; distinguish root position vs. 1st/2nd inversion in display. **Must address in chord recognition phase.**
+
+**Additional pitfalls to watch:**
+- Partial JSON during max_tokens truncation (check stop_reason, handle incomplete tool input gracefully)
+- Enharmonic confusion (C# vs Db depends on key context; show both spellings or track key signature)
+- Single notes misidentified as chords (handle 1-note, 2-note intervals separately from 3+ note chords)
 
 ## Implications for Roadmap
 
-Based on research, the architecture has clear dependencies and natural phase boundaries. The critical path is: message types → MIDI monitoring with pause detection → Claude conversation with streaming → terminal UI integration. These must be built sequentially due to dependencies. However, once message types are defined, the three actor implementations (MIDI, conversation, terminal) can be built in parallel.
+Based on research, the v2 milestone naturally divides into three sequential phases with clear dependencies:
 
-### Suggested Phase Structure
-
-#### Phase 1: Foundation and Core Loop
-**Rationale:** Must establish message-passing architecture and prove basic conversational loop before adding sophistication. This phase addresses the highest-risk integration: MIDI pause detection triggering Claude API calls with response display.
+### Phase 1: Chord Recognition and Display
+**Rationale:** Zero dependencies on other new features; pure function with immediate user value; de-risks complex music theory before adding tool use complexity. Proves chord recognition algorithms work correctly (including inversions) before they become part of Claude's input context.
 
 **Delivers:**
-- SystemEvent message types for inter-actor communication
-- MIDI Monitor actor with basic pause detection (fixed 1500ms threshold)
-- Conversation Manager actor with Claude API integration
-- Terminal UI actor with basic message display
-- Main orchestrator connecting all actors
-- Working demonstration: play notes → pause → see Claude response
+- src/chord.rs with recognize_chords_in_events(), recognize_chord(), ChordInfo types
+- Terminal UI displays "You played: Dm7" after pause detection
+- Handles inversions correctly (C/E displays as "C major (1st inversion)")
+- Handles edge cases (single notes, intervals, clusters)
 
 **Addresses features:**
-- Real-time MIDI input detection (table stakes)
-- Pause/silence detection (table stakes)
-- Immediate feedback (table stakes)
-- Text theory explanations (table stakes)
-- Always-listening conversational flow (key differentiator)
+- Chord name display (basic) — P1 table stakes
+- Lays groundwork for context-aware chord display (P2 differentiator)
 
 **Avoids pitfalls:**
-- MIDI feedback loop (implement event filtering from start)
-- Concurrent tool deadlock (design actor handles with proper concurrency from start)
-- Naive pause detection (start with researched 1500ms threshold, document need for adaptation)
+- Inversion detection missing (implement interval-based recognition from start)
+- Single notes as chords (distinguish 1-note, 2-note, 3+ note events)
+- Enharmonic confusion (show both spellings for black keys initially)
 
-**Research flag:** Standard patterns—actor model with Tokio is well-documented (Alice Ryhl's blog, ratatui async template). Skip research-phase.
+**Research flag:** Skip additional research — chord recognition algorithm is well-documented, standard pattern matching against intervals.
 
----
-
-#### Phase 2: Real-Time Safety and Context Management
-**Rationale:** Phase 1 will reveal MIDI timing issues and demonstrate context growth. Before adding features, fix architectural violations that cause production failures.
+### Phase 2: MIDI Output and Tool Use Integration
+**Rationale:** Core new capability requiring careful stream event handling; builds on proven chord recognition to enrich Claude's context; most complex phase due to tool use loop and streaming integration.
 
 **Delivers:**
-- Lock-free ring buffer for MIDI callback (replaces Mutex+Vec)
-- Separate timing thread for MIDI playback (replaces thread::sleep blocking)
-- Conversation history compaction with sliding window
-- Music theory layer (convert MIDI numbers to chord/scale names)
-- Graceful error handling for API failures (timeouts, rate limits)
-- Adaptive pause detection (tune threshold based on user feedback)
+- MIDI output connection wired to Conversation Manager
+- Tool definition (play_chord) with schemars-generated JSON schema
+- Complete tool use loop: ContentBlockStart → InputJsonDelta accumulation → ContentBlockStop → execute tool → tool_result → stream continues
+- Chord recognition integrated into Claude input (format_musical_events_as_json enhanced)
+- Non-blocking MIDI playback via spawn_blocking
 
-**Implements:**
-- Real-time audio best practices (lock-free callbacks, no allocations)
-- Musical representation layer (pitch class, chord quality, roman numerals)
-- Context window management (sliding window at 50-60% limit)
+**Uses stack elements:**
+- schemars for PlayChordInput schema generation
+- claudius ContentBlockDelta variants (InputJsonDelta, ContentBlockStart/Stop)
+- tokio::task::spawn_blocking for non-blocking MIDI I/O
+
+**Implements architecture:**
+- Conversation Manager tool use loop (inline synchronous execution)
+- MIDI Output wiring (direct call, Option A from architecture research)
+
+**Addresses features:**
+- AI MIDI playback via tool use — P1 table stakes
+- Tool use streaming visibility — P1 table stakes
+- Tool result in conversation — P1 table stakes
+- Non-blocking chord playback — P1 table stakes
+- Prevent MIDI feedback loops — P1 table stakes (critical reliability)
 
 **Avoids pitfalls:**
-- MIDI timing corruption (fixed by separating I/O threads)
-- Real-time audio violations (fixed by lock-free ring buffer)
-- Context explosion (fixed by compression and sliding window)
-- Musical representation mismatch (fixed by theory layer)
+- MIDI feedback loop (separate input/output ports or source tracking flag)
+- Missing tool use stream events (handle ALL ContentBlockDelta variants)
+- No tool result response (implement complete multi-turn loop)
+- Blocking MIDI I/O stalls streaming (spawn_blocking wrapper)
+- Partial JSON during max_tokens (check stop_reason, defensive parsing)
 
-**Research flag:** Real-time audio in Rust needs careful study (basedrop, midir best practices). Consider `/gsd:research-phase` for MIDI timing implementation.
+**Research flag:** Needs careful validation against official Claude docs — tool use loop is complex with many event types. Reference claudius 0.16.0 streaming examples and Anthropic's tool use implementation guide. Medium risk due to event handling complexity.
 
----
-
-#### Phase 3: Streaming and Progressive Disclosure
-**Rationale:** With stable real-time foundation, add streaming to reduce perceived latency and improve conversational feel. This requires coordinating incremental text display with incremental MIDI playback.
-
-**Delivers:**
-- Claude API streaming with incremental response parsing
-- Progressive MIDI playback (play events as they arrive in stream)
-- Interrupt handling (user can stop AI mid-response)
-- Proper TUI layout (split screen: MIDI log, conversation, status)
-- Visual feedback during API latency ("thinking..." with elapsed time)
-
-**Addresses features:**
-- Immediate feedback (reduces perceived latency)
-- MIDI playback demonstrations (table stakes, now streaming)
-- Terminal-native interface (polished TUI)
-
-**Avoids pitfalls:**
-- Streaming responses not truly streaming (addressed by incremental playback design)
-- Terminal UI corruption (addressed by proper TUI framework with regions)
-- No feedback during API latency (addressed by progress indicators)
-
-**Research flag:** Streaming structured data (JSON events) needs design attention. Standard LLM streaming is text-only; this requires custom protocol.
-
----
-
-#### Phase 4: Jazz Theory and Musical Intelligence
-**Rationale:** With robust technical foundation and streaming UX, add domain expertise that differentiates product in jazz teaching market.
+### Phase 3: Enhanced Features and Polish
+**Rationale:** Builds on proven core functionality; adds competitive differentiators once tool use is stable; requires user feedback to validate value.
 
 **Delivers:**
-- Multi-chord progression sequence detection (ii-V-I, circle of 5ths, turnarounds)
-- Musical context tracking (current key, recent progressions, harmonic analysis)
-- Contextual MIDI demonstrations (play examples in user's key/context)
-- Jazz theory pattern recognition (modal thinking, voice leading, substitutions)
-- Enhanced system prompts for jazz coaching
+- Fine-grained tool streaming (eager_input_streaming: true flag)
+- Voicing display in chord names ("Dm7/F (1st inv)" vs just "Dm7")
+- Potential: Context-aware chord display ("ii7 in C major") if key detection researched
 
 **Addresses features:**
-- Jazz theory coaching (key differentiator)
-- Free-form practice analysis (competitive advantage)
-- Multi-chord progression analysis (competitive advantage)
-- Contextual demonstrations (competitive advantage)
+- Fine-grained tool streaming — P2 differentiator
+- Voicing display in chord names — P2
+- Context-aware chord display — P2 (high educational value)
 
-**Research flag:** Jazz theory algorithms (chord sequence classification, voice leading analysis) may need domain research if not readily available in libraries.
-
----
-
-#### Phase 5: Polish and Configuration
-**Rationale:** Product is functional; add quality-of-life improvements and configurability based on early user feedback.
-
-**Delivers:**
-- Adjustable playback speed for demonstrations
-- User-configurable pause sensitivity
-- Session context memory (remember earlier conversation)
-- MIDI device selection (multiple input/output devices)
-- Configuration file management (thresholds, API keys, preferences)
-- Comprehensive error messages and validation
-
-**Addresses features:**
-- Adjustable playback speed (table stakes)
-- Practice session continuity (table stakes)
-
----
+**Research flag:** Context-aware chord display may need `/gsd:research-phase` for key detection algorithms. Fine-grained tool streaming is well-documented (Anthropic feature flag). Standard patterns otherwise.
 
 ### Phase Ordering Rationale
 
-- **Foundation first (Phase 1):** Cannot build sophisticated features without proving basic actor coordination and API integration works
-- **Architecture fixes before features (Phase 2):** Real-time violations will cause production failures; must fix before scaling complexity
-- **UX improvements mid-development (Phase 3):** Streaming and polish make system feel responsive; improves developer experience for remaining phases
-- **Domain expertise last (Phase 4-5):** Jazz theory intelligence requires stable foundation; add when technical risks are resolved
+**Why Chord Recognition first:**
+- No dependencies on tool use or MIDI output
+- De-risks music theory algorithms before they affect Claude's understanding
+- Immediate user value (see what you played)
+- Proves inversion detection works before it becomes critical for teaching
+- Pure function = easy to test and validate
 
-**Parallelization opportunities:**
-- Phase 1: After defining SystemEvent, MIDI Monitor, Conversation Manager, and Terminal UI actors can be built simultaneously
-- Phase 4: Progression detection and context tracking are independent and can be parallelized
+**Why Tool Use second:**
+- Depends on working MIDI output (chord recognition optional but beneficial)
+- Most complex integration (stream event handling, multi-turn conversation)
+- High risk = tackle when team is fresh, avoid stacking on other unknowns
+- Enables core value proposition (Claude can demonstrate chords)
+- Must solve MIDI feedback loop in this phase (critical for reliability)
 
-**Critical path:** Phase 1 → Phase 2 → Phase 3 (must be sequential due to architectural dependencies). Phase 4-5 can be reordered based on user feedback.
+**Why Enhanced Features last:**
+- Requires core tool use working and stable
+- Depends on user feedback to validate value (context-aware display, voicing notation)
+- Can be deferred if timeline pressure
+- Incremental improvements vs. foundational capabilities
+
+**Dependency chain:**
+```
+Phase 1: Chord Recognition (standalone)
+    ↓
+Phase 2: Tool Use + MIDI Output (uses Phase 1 chord names for Claude context enrichment)
+    ↓
+Phase 3: Enhanced Features (builds on Phase 1 recognition + Phase 2 tool use)
+```
+
+**Pitfall mitigation by phase:**
+- Phase 1 addresses: Inversion detection, single note handling, enharmonic spelling
+- Phase 2 addresses: MIDI feedback loop, missing stream events, tool result response, blocking I/O, partial JSON
+- Phase 3 addresses: UX polish, educational value, perceived latency
 
 ### Research Flags
 
 **Phases needing deeper research during planning:**
-- **Phase 2 (Real-time safety):** Rust real-time audio is nuanced; research lock-free data structures (ringbuf crate), basedrop garbage collection, assert_no_alloc verification. Timing precision in Tokio may need platform-specific tuning.
-- **Phase 4 (Jazz theory):** If no libraries exist for chord sequence classification and voice leading analysis, may need music theory research or expert consultation.
+- **Phase 2 (Tool Use):** Complex stream event handling; reference official Anthropic docs heavily; validate against claudius 0.16.0 examples; test all event types explicitly
+- **Phase 3 (Context-Aware Display):** IF implementing key detection, needs algorithm research (circle of fifths, weighted note histogram); consider deferring to v2.1 if complex
 
 **Phases with standard patterns (skip research-phase):**
-- **Phase 1 (Foundation):** Actor model with Tokio is well-documented; ratatui async template provides reference implementation
-- **Phase 3 (Streaming):** Standard LLM streaming patterns apply; custom protocol is implementation detail
-- **Phase 5 (Polish):** Configuration management and error handling are standard software engineering
+- **Phase 1 (Chord Recognition):** Well-documented algorithm (interval pattern matching); existing Rust examples in music-note library; pure function with no external integrations
+- **Phase 3 (Fine-Grained Streaming):** Anthropic feature flag, documented in official API; just set eager_input_streaming: true
 
 ## Confidence Assessment
 
 | Area | Confidence | Notes |
 |------|------------|-------|
-| Stack | **HIGH** | All technologies verified with official docs, active GitHub repos, and current crates.io versions. No unknowns. |
-| Features | **MEDIUM** | Table stakes and differentiators identified from competitor analysis and MIDI teaching tools. Gap: terminal musician demographic not empirically validated (extrapolation). |
-| Architecture | **MEDIUM-HIGH** | Actor model pattern is proven for this use case (multiple examples found). Real-time MIDI best practices are well-documented. Gap: specific integration of MIDI + LLM streaming is novel (few precedents). |
-| Pitfalls | **MEDIUM** | High confidence on MIDI timing, real-time audio, LLM streaming (official sources). Medium confidence on MIDI+AI integration patterns (emerging domain). Low confidence on jazz teaching UX (assumptions, not user-validated). |
+| Stack | HIGH | schemars and music-note are purpose-built for this use case; claudius 0.16.0 confirmed to support tool use; no version conflicts; official docs available |
+| Features | HIGH | Table stakes clearly identified from Anthropic docs and existing MIDI apps; anti-features validated against common pitfalls in community forums; MVP scope well-defined |
+| Architecture | HIGH | Integration points map cleanly to existing v1 architecture; tool use loop documented in official Claude API guides; inline execution pattern validated in multiple examples |
+| Pitfalls | HIGH | All critical pitfalls have concrete prevention strategies from official sources; MIDI feedback loop solution is standard (port separation); tool use patterns verified with Anthropic docs |
 
-**Overall confidence:** **MEDIUM-HIGH** — Core technologies and architecture patterns are proven; risks are known and mitigatable. Primary uncertainty is product-market fit (do terminal musicians want this?) and jazz teaching effectiveness (does conversational AI work better than drills?). Technical risks are manageable.
+**Overall confidence:** HIGH
+
+The research benefits from excellent official documentation (Anthropic tool use guides, schemars/music-note API docs) and a mature existing codebase (v1 architecture is proven). The primary unknowns are execution details (exact event handling sequence, timing of tool callbacks) but these are well-covered in official examples. No novel integrations or unproven technologies required.
 
 ### Gaps to Address
 
-- **Terminal musician product-market fit:** No direct evidence found that terminal users want a TUI music teacher. Closest analogs are terminal music players (termusic, moc). Mitigation: Build minimal Phase 1, validate with target users before investing in Phases 4-5.
+**Key detection for context-aware chord display:**
+- Research shows this is high educational value but complex (requires tracking note frequency, circle of fifths logic, or explicit user specification)
+- Decision point: Defer to Phase 3 or later based on implementation cost during planning
+- Fallback: Show enharmonic spellings (C#/Db) or let Claude infer key from conversation context
 
-- **Always-listening vs explicit triggering:** Assumption that seamless auto-triggering is preferred over "record" button. No user research found. Mitigation: Implement both modes in Phase 1, observe which users prefer.
+**Voicing-aware playback schema:**
+- Research identifies this as high complexity (extended tool schema, MIDI note calculation for inversions)
+- Unclear if users want Claude to specify voicings vs. just root position chords
+- Decision point: Validate need with early user feedback before implementing
+- May defer to v3+ if not strongly requested
 
-- **Optimal pause threshold:** Research suggests 1500ms for interactive systems, but musical phrasing varies widely. Mitigation: Start with 1500ms, make configurable in Phase 2, collect telemetry on false positives/negatives.
-
-- **MIDI + LLM streaming protocol:** No precedent found for streaming structured musical data (JSON events) from LLM. Mitigation: Design custom protocol in Phase 3; consider fallback to batch responses if streaming structured data proves problematic.
-
-- **Jazz theory algorithm availability:** Uncertain if libraries exist for chord sequence classification and voice leading analysis in Rust ecosystem. Mitigation: Research during Phase 4 planning; may need to port algorithms from Python (music21) or implement from music theory literature.
-
-- **Long-term context management:** Sliding window loses conversation context after 20-40 turns. May need summarization or episodic memory for extended teaching sessions. Mitigation: Implement basic sliding window in Phase 2, observe whether context loss affects teaching quality, add summarization in later phase if needed.
+**Fine-grained tool streaming UX:**
+- Research shows this is easy to implement (flag on tool definition) but unclear if parameter streaming improves perceived latency for chord playback
+- Decision point: Test with and without during Phase 2, promote to Phase 3 if beneficial
+- Low cost to add, but may not be noticeable for simple chord parameters
 
 ## Sources
 
 ### Primary (HIGH confidence)
-- **Stack:** Official docs for tokio, ratatui, crossterm, claudius; GitHub repos with 18k+ stars; crates.io version verification
-- **Architecture:** Alice Ryhl's "Actors with Tokio" blog (definitive guide); ratatui async template (reference implementation); Claude Messages API official docs
-- **Pitfalls:** Sound on Sound articles (MIDI timing problems); Tokio GitHub issues (high-precision timers); peer-reviewed papers (pause detection in music segmentation); anthropic.com (token streaming and interruption)
+
+**Tool Use & Streaming:**
+- [Tool use with Claude - Anthropic Docs](https://platform.claude.com/docs/en/docs/build-with-claude/tool-use) — Official tool use implementation patterns
+- [Streaming Messages - Anthropic API Docs](https://docs.anthropic.com/en/api/messages-streaming) — MessageStreamEvent types and flow
+- [Fine-grained tool streaming - Anthropic Docs](https://platform.claude.com/docs/en/agents-and-tools/tool-use/fine-grained-tool-streaming) — eager_input_streaming flag
+- [How to implement tool use - Anthropic Docs](https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use) — Complete tool loop examples
+
+**Stack:**
+- [claudius docs.rs 0.16.0](https://docs.rs/claudius/0.16.0/claudius/) — MessageStreamEvent, ContentBlockDelta, ToolParam API
+- [claudius crates.io](https://crates.io/crates/claudius) — Version confirmation, feature support
+- [schemars docs.rs](https://docs.rs/schemars/latest/schemars/) — JsonSchema derive macro, serde compatibility
+- [music-note docs.rs](https://docs.rs/music-note/latest/music_note/) — Chord::from_midi(), to_string() API
+
+**Architecture:**
+- [Actors with Tokio - Alice Ryhl](https://ryhl.io/blog/actors-with-tokio/) — Used in Phase 1, actor pattern guidance
+- [Bridging with sync code | Tokio](https://tokio.rs/tokio/topics/bridging) — spawn_blocking for MIDI I/O
+- Existing codebase: Phase 1-3 v1 implementation (actor channels, streaming integration)
 
 ### Secondary (MEDIUM confidence)
-- **Features:** Competitor analysis (ROLI AI Coach, Melodics, MuseFlow, Synthesia); music teaching platform docs (Piano Marvel, EarMaster)
-- **Architecture:** Medium articles (Tokio actor patterns, conversation state management); GitHub repos (async-ratatui, tuichat)
-- **Pitfalls:** LogRocket and Medium articles (LLM latency optimization, context management); ArXiv papers (music representation for LLMs, phrase boundary detection)
 
-### Tertiary (LOW confidence)
-- **Features:** Assumptions about terminal musician preferences (no empirical data)
-- **Pitfalls:** Community forum discussions (Gearspace, Squarp) on MIDI feedback loops; assumptions about jazz learner motivation
+**Features & UX:**
+- [Chord ai](https://chordai.net/) — Chord recognition display patterns in production app
+- [iReal Pro](https://www.irealpro.com) — Chord notation conventions, practice loop UX
+- [Jazz Chord Symbols - Learn Jazz Standards](https://www.learnjazzstandards.com/blog/learning-jazz/jazz-theory/voice-it-right-understanding-jazz-chord-symbols/) — Chord notation standards
+- [Open Music Theory - Chord Symbols](https://viva.pressbooks.pub/openmusictheory/chapter/chord-symbols/) — Theory notation reference
+
+**Pitfalls:**
+- [LoopBe1 - Virtual MIDI Driver](https://www.nerds.de/en/loopbe1.html) — MIDI feedback prevention mechanisms
+- [Sequential Support - MIDI Feedback Loops](https://support.sequential.com/hc/en-gb/articles/12826311546642-Troubleshooting-MIDI-Feedback-Loops) — Community troubleshooting patterns
+- [The Hidden Bottleneck: Blocking in Async Rust](https://cong-or.xyz/blocking-async-rust) — Performance analysis of blocking I/O
+
+**Chord Recognition:**
+- [chord-recognition GitHub Topics](https://github.com/topics/chord-recognition) — Algorithm examples and implementations
+- [rust-music-theory library](https://github.com/ozankasikci/rust-music-theory) — Reference implementation (chord ID not implemented, roadmap item)
+- [Chord Inversions - Hooktheory](https://www.hooktheory.com/blog/chord-inversions/) — Inversion detection theory
 
 ---
-
-*Research completed: 2026-02-11*
+*Research completed: 2026-02-13*
 *Ready for roadmap: yes*

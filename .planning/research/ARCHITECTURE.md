@@ -1,693 +1,755 @@
 # Architecture Research
 
-**Domain:** Real-time MIDI-AI Music Teaching System
-**Researched:** 2026-02-11
-**Confidence:** MEDIUM-HIGH
+**Domain:** AI MIDI Playback & Chord Recognition Integration
+**Researched:** 2026-02-13
+**Confidence:** HIGH
 
-## Standard Architecture
+## Integration Architecture for New Features
 
-### System Overview
+This document focuses on how NEW features (Claude tool use for MIDI playback and chord recognition) integrate with EXISTING v1 architecture.
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                     Application Layer                        │
-│  ┌──────────────────────────────────────────────────────┐   │
-│  │              Main Orchestrator (Tokio)                │   │
-│  │       (spawns and coordinates all actors)             │   │
-│  └──┬────────────────┬──────────────────┬────────────────┘   │
-│     │                │                  │                    │
-├─────┴────────────────┴──────────────────┴────────────────────┤
-│                      Actor Layer (Tasks)                     │
-├─────────────────────────────────────────────────────────────┤
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐      │
-│  │ MIDI Monitor │  │   Terminal   │  │ Conversation │      │
-│  │    Actor     │  │   UI Actor   │  │    Manager   │      │
-│  │              │  │              │  │    Actor     │      │
-│  │ (midir       │  │ (ratatui     │  │ (Claude API  │      │
-│  │  callback)   │  │  event loop) │  │  client)     │      │
-│  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘      │
-│         │                  │                  │              │
-├─────────┴──────────────────┴──────────────────┴──────────────┤
-│                  Message Passing Layer                       │
-│                 (tokio::sync::mpsc channels)                 │
-├─────────────────────────────────────────────────────────────┤
-│                      State Layer                             │
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐      │
-│  │ Active Notes │  │   Message    │  │  Pause Timer │      │
-│  │   Tracker    │  │   History    │  │    State     │      │
-│  │ (Arc<Mutex>) │  │ (Vec<Msg>)   │  │  (Instant)   │      │
-│  └──────────────┘  └──────────────┘  └──────────────┘      │
-└─────────────────────────────────────────────────────────────┘
-```
+**Existing Foundation (v1):**
+- Actor model: MIDI Monitor → [primary channel] → Conversation Manager → [ui channel] → Terminal UI
+- Conversation Manager owns Claude streaming client (claudius 0.16.0)
+- MIDI output exists in midi.rs but not wired to actor system
+- SystemEvent enum for inter-actor messaging
 
-### Component Responsibilities
+**New Features (v2):**
+1. Claude tool use for MIDI playback
+2. Chord recognition in two locations
 
-| Component | Responsibility | Typical Implementation |
-|-----------|----------------|------------------------|
-| Main Orchestrator | Spawns all actors, owns top-level state, coordinates shutdown | `tokio::main` function with spawned tasks |
-| MIDI Monitor Actor | Continuously listens to MIDI input via callback, tracks active notes, detects pause events | `midir` callback + tokio task with mpsc sender |
-| Terminal UI Actor | Renders terminal interface, handles user input (keyboard), displays messages | `ratatui` in async event loop with `tokio::select!` |
-| Conversation Manager Actor | Sends MIDI events to Claude API, receives responses, manages conversation history | Async task with HTTP client (reqwest/anthropic SDK) |
-| Pause Detector | Monitors time since last note-off, triggers "user finished" event | Timer task or integrated into MIDI Monitor |
-| Message Router | Routes events between actors based on type | Part of orchestrator or dedicated actor |
-
-## Recommended Project Structure
+## System Overview
 
 ```
-src/
-├── main.rs              # Entry point, orchestrator, spawns all actors
-├── actors/
-│   ├── mod.rs           # Actor module definitions
-│   ├── midi_monitor.rs  # MIDI listening actor + handle
-│   ├── conversation.rs  # Claude API conversation actor + handle
-│   ├── terminal_ui.rs   # TUI rendering actor + handle
-│   └── pause_detector.rs # Optional: dedicated pause detection
-├── messages/
-│   ├── mod.rs           # Message type definitions
-│   └── events.rs        # Event enum for inter-actor communication
-├── state/
-│   ├── mod.rs           # Shared state structures
-│   ├── active_notes.rs  # Note tracking state
-│   └── conversation.rs  # Conversation history state
-├── midi/
-│   ├── mod.rs           # MIDI-specific code
-│   ├── events.rs        # MusicalEvent types (existing)
-│   └── collector.rs     # MIDI collection logic (existing)
-└── config.rs            # Configuration (MIDI ports, thresholds)
+┌─────────────────────────────────────────────────────────────────┐
+│                      Terminal UI (Display)                       │
+│  ┌─────────────────────────────────────────────────────────┐    │
+│  │  User notes → Chord names → Claude response            │    │
+│  │  "You played: Dm7"   "Try a G7 next"                    │    │
+│  └─────────────────────────────────────────────────────────┘    │
+├─────────────────────────────────────────────────────────────────┤
+│                  Actor Layer (Async Tasks)                       │
+│  ┌──────────┐  ┌─────────────┐  ┌────────────┐  ┌──────────┐   │
+│  │   MIDI   │  │Conversation │  │   MIDI     │  │ Terminal │   │
+│  │ Monitor  │  │  Manager    │  │  Playback  │  │    UI    │   │
+│  │          │  │  (OWNS tool │  │  (NEW)     │  │          │   │
+│  │          │  │   use loop) │  │            │  │          │   │
+│  └────┬─────┘  └──────┬──────┘  └─────┬──────┘  └────┬─────┘   │
+│       │               │               │              │          │
+│  [primary_tx]    [ui_tx]        (direct call)   [ui_rx]        │
+│       │               │               ↑              │          │
+│       │               └───────────────┘              │          │
+├───────┴───────────────────────────────────────────────┴──────────┤
+│              Message Passing (mpsc) + Chord Recognition          │
+│  ┌──────────────────────────────────────────────────────────┐   │
+│  │  SystemEvent::UserFinishedPlaying { events }             │   │
+│  │  SystemEvent::ClaudeStreamDelta { delta }                │   │
+│  │  SystemEvent::PlaybackComplete (NEW)                     │   │
+│  │                                                           │   │
+│  │  Chord Recognition: Pure function (src/chord.rs)         │   │
+│  │    Called from: Conversation Manager + Terminal UI       │   │
+│  └──────────────────────────────────────────────────────────┘   │
+├─────────────────────────────────────────────────────────────────┤
+│                 External Integrations                            │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐          │
+│  │ Claude API   │  │  MIDI Input  │  │ MIDI Output  │          │
+│  │ (streaming   │  │   (midir)    │  │   (midir)    │          │
+│  │  with tools) │  │              │  │   NEW WIRE   │          │
+│  └──────────────┘  └──────────────┘  └──────────────┘          │
+└─────────────────────────────────────────────────────────────────┘
 ```
 
-### Structure Rationale
+## Component Integration Points
 
-- **actors/**: Separates concurrent components following actor pattern, each with own lifecycle
-- **messages/**: Centralizes message types shared between actors, preventing circular dependencies
-- **state/**: Shared state structures with explicit synchronization (Arc<Mutex>)
-- **midi/**: Domain-specific MIDI logic isolated from architecture concerns
+### 1. Tool Use Integration (Conversation Manager)
 
-## Architectural Patterns
+**Current:** Conversation manager streams Claude responses, processes TextDelta events.
 
-### Pattern 1: Actor Model with Tokio
+**Change:** Add handling for tool_use content blocks WITHIN existing stream loop.
 
-**What:** Each major component runs as an independent Tokio task with a handle for communication. Tasks own their internal state and communicate exclusively through message passing.
-
-**When to use:** When you need concurrent, independent components that must coordinate (MIDI monitoring + API calls + UI rendering all happen simultaneously).
-
-**Trade-offs:**
-- **Pro:** Clear boundaries, no shared mutable state issues, easy to reason about concurrency
-- **Pro:** Natural fit for real-time monitoring + async API calls + interactive UI
-- **Con:** Slightly more boilerplate than monolithic approach
-- **Con:** Message passing adds minimal overhead (negligible for this use case)
-
-**Example:**
+**MessageStreamEvent Variants for Tool Use:**
 ```rust
-// In actors/midi_monitor.rs
-pub struct MidiMonitorHandle {
-    sender: mpsc::Sender<MidiMonitorMessage>,
-}
+// From claudius 0.16.0 documentation
 
-pub enum MidiMonitorMessage {
-    GetStatus { respond_to: oneshot::Sender<MidiStatus> },
-    Shutdown,
-}
+MessageStreamEvent::ContentBlockStart(start_event)
+// Contains: content_block field
+// For tools: ContentBlock::ToolUse { id, name, input (initially empty) }
 
-impl MidiMonitorHandle {
-    pub fn new(config: MidiConfig) -> Self {
-        let (sender, receiver) = mpsc::channel(32);
+MessageStreamEvent::ContentBlockDelta(delta_event)
+// Contains: delta field with variants:
+//   - ContentBlockDelta::TextDelta(text_delta) - existing
+//   - ContentBlockDelta::InputJsonDelta(json_delta) - NEW for tools
+//       json_delta.partial_json: String (incrementally streamed JSON)
 
-        tokio::spawn(async move {
-            run_midi_monitor(receiver, config).await;
-        });
+MessageStreamEvent::ContentBlockStop(stop_event)
+// Signals end of content block
+// For tools: This is when tool input JSON is complete
 
-        Self { sender }
-    }
+MessageStreamEvent::MessageStop(stop_event)
+// End of entire message (may have stop_reason: "tool_use")
+```
 
-    pub async fn get_status(&self) -> Result<MidiStatus> {
-        let (tx, rx) = oneshot::channel();
-        self.sender.send(MidiMonitorMessage::GetStatus { respond_to: tx }).await?;
-        rx.await.map_err(|_| anyhow!("Actor dropped"))
-    }
-}
+**Tool Use Loop Pattern:**
+```rust
+// In handle_user_playing() after client.stream(params)
 
-async fn run_midi_monitor(
-    mut receiver: mpsc::Receiver<MidiMonitorMessage>,
-    config: MidiConfig,
-) {
-    let collector = Arc::new(Mutex::new(MidiCollector::new()));
-    let _conn = setup_midi_input(config, Arc::clone(&collector));
+let mut accumulated_text = String::new();
+let mut current_tool_use_id: Option<String> = None;
+let mut accumulated_tool_input = String::new();
 
-    while let Some(msg) = receiver.recv().await {
-        match msg {
-            MidiMonitorMessage::GetStatus { respond_to } => {
-                let status = get_current_status(&collector);
-                let _ = respond_to.send(status);
+tokio::pin!(stream);
+while let Some(result) = stream.next().await {
+    match result? {
+        MessageStreamEvent::ContentBlockStart(start_event) => {
+            // Identify content block type
+            if let ContentBlock::ToolUse(tool_use) = start_event.content_block {
+                current_tool_use_id = Some(tool_use.id);
+                accumulated_tool_input.clear();
+
+                // Emit to UI that Claude wants to play something
+                event_tx.send(SystemEvent::Info {
+                    message: format!("Claude is preparing to play: {}", tool_use.name)
+                }).await?;
             }
-            MidiMonitorMessage::Shutdown => break,
         }
-    }
-}
-```
 
-### Pattern 2: Event-Driven Pause Detection
-
-**What:** Use a timeout-based pattern to detect when user has finished playing. Monitor time since last note-off event and trigger "user finished" event after threshold (e.g., 1000-2000ms).
-
-**When to use:** Detecting end of user input in real-time interactive systems.
-
-**Trade-offs:**
-- **Pro:** Simple, predictable behavior
-- **Pro:** Threshold is tunable for different use cases (strict timing exercises vs casual play)
-- **Con:** Fixed threshold may not suit all musical contexts (fast vs slow pieces)
-- **Con:** False triggers if user pauses mid-phrase
-
-**Recommended threshold:** 1500ms (based on music pause detection research showing 50-2000ms range, with 1500ms being a reasonable default for interactive teaching)
-
-**Example:**
-```rust
-// In actors/midi_monitor.rs - integrated pause detection
-async fn run_midi_monitor(
-    mut receiver: mpsc::Receiver<MidiMonitorMessage>,
-    event_sender: mpsc::Sender<SystemEvent>,
-    config: MidiConfig,
-) {
-    let collector = Arc::new(Mutex::new(MidiCollector::new()));
-    let mut last_note_off: Option<Instant> = None;
-    let pause_threshold = Duration::from_millis(config.pause_threshold_ms);
-
-    let mut check_interval = tokio::time::interval(Duration::from_millis(100));
-
-    loop {
-        tokio::select! {
-            Some(msg) = receiver.recv() => {
-                // Handle actor messages
-            }
-            _ = check_interval.tick() => {
-                // Check for pause
-                if let Some(last_off) = last_note_off {
-                    if last_off.elapsed() > pause_threshold {
-                        // User finished playing
-                        let events = extract_musical_events(&collector);
-                        event_sender.send(SystemEvent::UserFinishedPlaying(events)).await.ok();
-                        last_note_off = None;
-                    }
+        MessageStreamEvent::ContentBlockDelta(delta_event) => {
+            match delta_event.delta {
+                ContentBlockDelta::TextDelta(text_delta) => {
+                    // Existing text streaming
+                    accumulated_text.push_str(&text_delta.text);
+                    event_tx.send(SystemEvent::ClaudeStreamDelta {
+                        delta: text_delta.text
+                    }).await?;
                 }
-
-                // Update last_note_off from collector
-                let status = get_current_status(&collector);
-                if status.has_active_notes {
-                    last_note_off = None;
-                } else if status.last_note_off_time.is_some() {
-                    last_note_off = status.last_note_off_time;
+                ContentBlockDelta::InputJsonDelta(json_delta) => {
+                    // NEW: Accumulate partial JSON for tool input
+                    accumulated_tool_input.push_str(&json_delta.partial_json);
                 }
+                _ => {} // ThinkingDelta, SignatureDelta, etc.
             }
         }
-    }
-}
-```
 
-### Pattern 3: Stateless API with Full History
+        MessageStreamEvent::ContentBlockStop(_) => {
+            // If we were accumulating tool input, execute tool now
+            if let Some(tool_id) = current_tool_use_id.take() {
+                // Parse complete JSON
+                let tool_input: PlayChordInput =
+                    serde_json::from_str(&accumulated_tool_input)?;
 
-**What:** Claude Messages API is stateless. Send complete conversation history on every request. Build history locally as a Vec<Message>.
+                // Execute tool: play MIDI
+                let events = vec![MusicalEvent::Notes {
+                    notes: tool_input.notes,
+                    duration_ms: tool_input.duration_ms,
+                }];
 
-**When to use:** All LLM conversation systems (standard pattern for Claude, OpenAI, etc.).
+                // BLOCKING call is OK in async context for short MIDI playback
+                play_musical_events(&mut conn_out, &events);
 
-**Trade-offs:**
-- **Pro:** Simple, no server-side state to manage
-- **Pro:** Can synthesize or edit history for teaching prompts
-- **Con:** Token usage grows with conversation length (use sliding window for very long conversations)
-- **Con:** Must manage history client-side
+                // Add tool_result to conversation history
+                history.push(MessageParam {
+                    role: MessageRole::User,
+                    content: MessageParamContent::ToolResult(ToolResultBlock {
+                        tool_use_id: tool_id,
+                        content: vec![ToolResultContent::Text {
+                            text: "Chord played successfully".to_string()
+                        }],
+                        is_error: false,
+                    }),
+                });
 
-**Example:**
-```rust
-// In actors/conversation.rs
-pub struct ConversationState {
-    messages: Vec<Message>,
-}
-
-impl ConversationState {
-    pub fn add_user_message(&mut self, content: String) {
-        self.messages.push(Message {
-            role: "user".to_string(),
-            content,
-        });
-    }
-
-    pub fn add_assistant_message(&mut self, content: String) {
-        self.messages.push(Message {
-            role: "assistant".to_string(),
-            content,
-        });
-    }
-
-    pub async fn send_to_claude(&self, client: &Client) -> Result<String> {
-        let response = client.messages.create(MessagesRequest {
-            model: "claude-opus-4-6",
-            max_tokens: 2048,
-            messages: self.messages.clone(), // Full history
-        }).await?;
-
-        Ok(response.content[0].text.clone())
-    }
-
-    pub fn apply_sliding_window(&mut self, max_turns: usize) {
-        // Keep only last N turns (2 messages per turn)
-        if self.messages.len() > max_turns * 2 {
-            let keep_from = self.messages.len() - (max_turns * 2);
-            self.messages.drain(..keep_from);
+                // Stream continues automatically - Claude will generate text response
+                accumulated_tool_input.clear();
+            }
         }
+
+        MessageStreamEvent::MessageStop(_) => {
+            event_tx.send(SystemEvent::ClaudeResponseComplete).await?;
+            break;
+        }
+
+        _ => {} // Ping, other events
     }
 }
+
+// Add assistant's complete response to history
+history.push(MessageParam {
+    role: MessageRole::Assistant,
+    content: MessageParamContent::Blocks(accumulated_content_blocks),
+});
 ```
 
-### Pattern 4: Async TUI with Event Channels
+**Critical Insight:** Tool execution happens SYNCHRONOUSLY during stream processing. Don't spawn separate task - just block and wait for MIDI playback to complete (200-2000ms typical).
 
-**What:** Separate UI rendering from business logic using channels. Use `tokio::select!` to handle multiple event sources (keyboard, ticks, system events) without blocking.
+**Source:** [Streaming Messages - Claude API](https://platform.claude.com/docs/en/build-with-claude/streaming), [Tool Use Implementation](https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use) (HIGH confidence - official docs)
 
-**When to use:** Any terminal UI that needs to respond to both user input and external events (API responses, MIDI input).
+### 2. MIDI Playback Integration
 
-**Trade-offs:**
-- **Pro:** UI remains responsive during long operations (API calls)
-- **Pro:** Clean separation of concerns
-- **Con:** Slightly more complex than synchronous rendering
+**Current:** midi.rs has play_musical_events() but it's not wired to actors.
 
-**Example:**
+**Two Options:**
+
+#### Option A: Direct Call in Conversation Manager (RECOMMENDED)
+
+**Why:** Simpler, avoids channel overhead, blocking is acceptable.
+
 ```rust
-// In actors/terminal_ui.rs
-pub enum TerminalEvent {
-    KeyPress(KeyEvent),
-    SystemMessage(String),
-    ConversationUpdate(String),
-    Render,
-}
+// In conversation.rs
 
-async fn run_terminal_ui(
-    mut receiver: mpsc::Receiver<TerminalEvent>,
+use crate::midi::play_musical_events;
+use midir::MidiOutputConnection;
+
+pub async fn run(
+    mut event_rx: mpsc::Receiver<SystemEvent>,
+    event_tx: mpsc::Sender<SystemEvent>,
+    mut conn_out: MidiOutputConnection,  // NEW: passed from main
+    shutdown: CancellationToken,
+    claude_config: ClaudeConfig,
 ) -> Result<()> {
-    let mut terminal = setup_terminal()?;
-    let mut app_state = AppState::new();
+    // ... existing setup ...
 
-    let mut render_interval = tokio::time::interval(Duration::from_millis(100));
+    // In handle_user_playing_with_tools:
+    // After parsing tool_input:
+    play_musical_events(&mut conn_out, &events);
 
-    loop {
-        tokio::select! {
-            Some(event) = receiver.recv() => {
-                match event {
-                    TerminalEvent::KeyPress(key) => {
-                        if key.code == KeyCode::Char('q') {
-                            break;
-                        }
-                    }
-                    TerminalEvent::SystemMessage(msg) => {
-                        app_state.add_system_message(msg);
-                    }
-                    TerminalEvent::ConversationUpdate(msg) => {
-                        app_state.add_conversation_message(msg);
-                    }
-                    TerminalEvent::Render => {
-                        terminal.draw(|f| render_ui(f, &app_state))?;
-                    }
-                }
-            }
-            _ = render_interval.tick() => {
-                terminal.draw(|f| render_ui(f, &app_state))?;
-            }
-        }
-    }
-
-    Ok(())
+    // Continue processing
 }
 ```
 
-### Pattern 5: Message Bus for Inter-Actor Communication
+**Main.rs changes:**
+```rust
+// Create MIDI output connection
+let midi_out = MidiOutput::new("midichat-output")?;
+let out_port_index = get_midi_output_port(&midi_out);
+let out_ports = midi_out.ports();
+let conn_out = midi_out.connect(&out_ports[out_port_index], "midichat")?;
 
-**What:** Define a central SystemEvent enum that all actors can produce/consume. Route events through a message bus pattern.
-
-**When to use:** When multiple actors need to know about the same events.
+// Pass to conversation manager
+let conv_handle = tokio::spawn(async move {
+    actors::conversation::run(
+        event_rx,
+        ui_tx,
+        conn_out,  // NEW
+        conv_shutdown,
+        claude_cfg
+    ).await
+});
+```
 
 **Trade-offs:**
-- **Pro:** Decouples actors (MIDI monitor doesn't know about conversation manager)
-- **Pro:** Easy to add new event listeners
-- **Con:** Can become complex if event types proliferate
+- Pro: Simple, direct, no extra channels
+- Pro: Blocking is fine (MIDI playback is fast)
+- Con: Conversation manager depends on midir (but it already depends on claudius, so acceptable)
 
-**Example:**
+#### Option B: Separate MIDI Playback Actor
+
+**Why:** Maximum decoupling, follows existing actor pattern.
+
 ```rust
-// In messages/events.rs
-pub enum SystemEvent {
-    UserFinishedPlaying(Vec<MusicalEvent>),
-    ClaudeResponse { text: String, midi: Option<Vec<MusicalEvent>> },
-    Error(String),
-    Shutdown,
-}
+// actors/midi_playback.rs (new file)
 
-// In main.rs orchestrator
-#[tokio::main]
-async fn main() -> Result<()> {
-    let (event_tx, mut event_rx) = mpsc::channel(100);
-
-    // Spawn actors
-    let midi_handle = MidiMonitorHandle::new(config.midi, event_tx.clone());
-    let conversation_handle = ConversationHandle::new(event_tx.clone());
-    let terminal_handle = TerminalHandle::new();
-
-    // Event routing loop
-    while let Some(event) = event_rx.recv().await {
-        match event {
-            SystemEvent::UserFinishedPlaying(events) => {
-                // Route to conversation manager
-                conversation_handle.send_events(events).await?;
-            }
-            SystemEvent::ClaudeResponse { text, midi } => {
-                // Route to terminal for display
-                terminal_handle.display_message(text).await?;
-
-                // Route to MIDI output if present
-                if let Some(midi_events) = midi {
-                    midi_handle.play_events(midi_events).await?;
+pub async fn run(
+    mut event_rx: mpsc::Receiver<SystemEvent>,
+    shutdown: CancellationToken,
+    mut conn_out: MidiOutputConnection,
+) -> Result<()> {
+    loop {
+        tokio::select! {
+            Some(event) = event_rx.recv() => {
+                match event {
+                    SystemEvent::PlayChord { notes, duration_ms } => {
+                        let events = vec![MusicalEvent::Notes { notes, duration_ms }];
+                        play_musical_events(&mut conn_out, &events);
+                    }
+                    _ => {}
                 }
             }
-            SystemEvent::Error(e) => {
-                terminal_handle.display_error(e).await?;
-            }
-            SystemEvent::Shutdown => break,
+            _ = shutdown.cancelled() => break,
         }
     }
-
     Ok(())
 }
 ```
 
-## Data Flow
+**Main.rs changes:**
+```rust
+let (playback_tx, playback_rx) = mpsc::channel::<SystemEvent>(32);
 
-### Complete Lesson Loop Flow
+// Spawn playback actor
+let playback_handle = tokio::spawn(async move {
+    actors::midi_playback::run(playback_rx, shutdown.clone(), conn_out).await
+});
 
-```
-User plays MIDI keyboard
-    ↓
-[MIDI Monitor Actor]
-    - Receives MIDI events via midir callback
-    - Tracks active notes (note-on/note-off)
-    - Updates last_note_off_time
-    ↓
-[Pause Detector] (timer in MIDI Monitor)
-    - Monitors elapsed time since last note-off
-    - Threshold exceeded (e.g., 1500ms)
-    ↓
-SystemEvent::UserFinishedPlaying(events)
-    ↓
-[Event Router in Main]
-    ↓
-[Conversation Manager Actor]
-    - Formats events as JSON
-    - Adds to message history as user message
-    - Calls Claude API with full history
-    ↓
-[Claude API] (external)
-    ↓
-Response with text + optional MIDI events
-    ↓
-SystemEvent::ClaudeResponse { text, midi }
-    ↓
-[Event Router in Main]
-    ↓ (text)        ↓ (midi if present)
-[Terminal UI]   [MIDI Output]
-    - Display       - Play back
-    ↓
-User sees feedback, plays response → loop repeats
+// Pass playback_tx to conversation manager
 ```
 
-### State Management Flow
+**Trade-offs:**
+- Pro: Clean separation, testable independently
+- Con: Extra channel, extra actor to manage
+- Con: Adds complexity for minimal benefit
 
+**Recommendation:** Option A (direct call) for v2. Refactor to Option B if playback logic becomes complex.
+
+### 3. Chord Recognition Integration
+
+**Two Locations, Different Purposes:**
+
+#### Location 1: Terminal UI (Real-time Display)
+
+**Purpose:** Show user what they played immediately.
+
+```rust
+// In terminal_ui.rs
+
+use crate::chord::recognize_chords_in_events;
+
+match event {
+    SystemEvent::UserFinishedPlaying { events } => {
+        // Recognize chords for display
+        let chords = recognize_chords_in_events(&events);
+
+        let display_text = if !chords.is_empty() {
+            format!(
+                "You played: {}",
+                chords.iter()
+                    .map(|c| c.to_string())  // e.g., "Dm7", "G7"
+                    .collect::<Vec<_>>()
+                    .join(" → ")
+            )
+        } else {
+            format!("You played {} notes", events.len())
+        };
+
+        self.messages.push(Message {
+            role: Role::User,
+            content: display_text,
+        });
+    }
+}
 ```
-┌──────────────────────────────────────────────────┐
-│            Shared State (Arc<Mutex>)             │
-├──────────────────────────────────────────────────┤
-│  ActiveNotes: HashMap<u8, Instant>               │
-│  - Written by: MIDI callback                     │
-│  - Read by: Pause detector, event extraction     │
-├──────────────────────────────────────────────────┤
-│  ConversationHistory: Vec<Message>               │
-│  - Written by: Conversation manager              │
-│  - Read by: Claude API calls                     │
-├──────────────────────────────────────────────────┤
-│  LastNoteOffTime: Option<Instant>                │
-│  - Written by: MIDI monitor                      │
-│  - Read by: Pause detector                       │
-└──────────────────────────────────────────────────┘
+
+#### Location 2: Conversation Manager (Enrich Claude Input)
+
+**Purpose:** Give Claude human-readable chord names to reference.
+
+```rust
+// In conversation.rs format_musical_events_as_json()
+
+use crate::chord::recognize_chords_in_events;
+
+fn format_musical_events_as_json(events: &[MusicalEvent]) -> String {
+    let json = serde_json::to_string_pretty(&events)?;
+
+    // NEW: Add chord recognition
+    let chords = recognize_chords_in_events(events);
+
+    let chord_context = if !chords.is_empty() {
+        format!(
+            "\n\nRecognized chords: {}",
+            chords.iter()
+                .map(|c| format!("{} ({})", c.name(), c.notes_as_string()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    } else {
+        String::new()
+    };
+
+    format!(
+        "I just played these musical events:\n\n```json\n{}\n```{}",
+        json,
+        chord_context
+    )
+}
 ```
 
-### Key Data Flows
+**Benefit:** Claude can say "That Dm7 is the ii chord in C major" instead of just "That chord with notes [62, 65, 69, 72]".
 
-1. **MIDI Input → Pause Detection:** MIDI callback writes to shared collector → pause detector reads periodically → emits UserFinishedPlaying event
-2. **User Input → Claude Response:** Event contains musical events → conversation manager formats as message → API call → response event
-3. **Claude Response → Output:** Response parsed into text + optional MIDI → text to terminal, MIDI to output
-4. **User Commands → System:** Terminal captures keyboard → routes through event system → triggers shutdown, config changes, etc.
+### 4. Chord Recognition Implementation
 
-## MCP Compatibility Decision
+**Pure Function Pattern:**
 
-**Recommendation:** Remove MCP server, use direct Claude API
+```rust
+// src/chord.rs (new file)
 
-**Rationale:**
-- MCP is designed for tools that LLM *calls* (passive, pull model)
-- This system needs the app to *drive* the conversation (active, push model)
-- The app detects when user finishes, then sends to Claude
-- Keeping MCP adds complexity without benefit
+use crate::types::MusicalEvent;
 
-**Migration path:**
-- Remove `rmcp` dependency and MCP server infrastructure
-- Add `reqwest` or `anthropic` SDK for direct API calls
-- Keep `MusicalEvent` types (already well-designed)
-- Convert `play_events` tool into a direct function called when Claude response contains MIDI
+#[derive(Debug, Clone)]
+pub struct ChordInfo {
+    pub root: u8,           // MIDI note number
+    pub quality: ChordQuality,
+    pub voicing: Vec<u8>,   // Actual notes played
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChordQuality {
+    Major,
+    Minor,
+    Dominant7,
+    Major7,
+    Minor7,
+    HalfDiminished7,
+    Diminished7,
+    Augmented,
+    Sus4,
+    Sus2,
+    Unknown,
+}
+
+impl ChordInfo {
+    pub fn name(&self) -> String {
+        format!("{}{}", note_name(self.root), self.quality)
+    }
+
+    pub fn notes_as_string(&self) -> String {
+        self.voicing.iter()
+            .map(|&n| note_name(n))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+impl std::fmt::Display for ChordQuality {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::Major => write!(f, "maj"),
+            Self::Minor => write!(f, "m"),
+            Self::Dominant7 => write!(f, "7"),
+            Self::Major7 => write!(f, "maj7"),
+            Self::Minor7 => write!(f, "m7"),
+            Self::HalfDiminished7 => write!(f, "m7♭5"),
+            Self::Diminished7 => write!(f, "dim7"),
+            Self::Augmented => write!(f, "aug"),
+            Self::Sus4 => write!(f, "sus4"),
+            Self::Sus2 => write!(f, "sus2"),
+            Self::Unknown => write!(f, ""),
+        }
+    }
+}
+
+pub fn recognize_chords_in_events(events: &[MusicalEvent]) -> Vec<ChordInfo> {
+    events.iter()
+        .filter_map(|event| {
+            if let MusicalEvent::Notes { notes, .. } = event {
+                if notes.len() >= 3 {
+                    recognize_chord(notes)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+pub fn recognize_chord(notes: &[u8]) -> Option<ChordInfo> {
+    if notes.len() < 3 {
+        return None;
+    }
+
+    // Find root (lowest note)
+    let root = *notes.iter().min()?;
+
+    // Normalize to intervals from root (mod 12)
+    let mut intervals: Vec<u8> = notes.iter()
+        .map(|&n| (n - root) % 12)
+        .collect();
+    intervals.sort();
+    intervals.dedup();
+
+    // Pattern matching against known chord intervals
+    let quality = match intervals.as_slice() {
+        [0, 4, 7] => ChordQuality::Major,
+        [0, 3, 7] => ChordQuality::Minor,
+        [0, 4, 7, 10] => ChordQuality::Dominant7,
+        [0, 4, 7, 11] => ChordQuality::Major7,
+        [0, 3, 7, 10] => ChordQuality::Minor7,
+        [0, 3, 6, 10] => ChordQuality::HalfDiminished7,
+        [0, 3, 6, 9] => ChordQuality::Diminished7,
+        [0, 4, 8] => ChordQuality::Augmented,
+        [0, 5, 7] => ChordQuality::Sus4,
+        [0, 2, 7] => ChordQuality::Sus2,
+        _ => ChordQuality::Unknown,
+    };
+
+    Some(ChordInfo {
+        root,
+        quality,
+        voicing: notes.to_vec(),
+    })
+}
+
+fn note_name(midi_note: u8) -> String {
+    const NAMES: &[&str] = &["C", "C♯", "D", "D♯", "E", "F",
+                             "F♯", "G", "G♯", "A", "A♯", "B"];
+    NAMES[(midi_note % 12) as usize].to_string()
+}
+```
+
+**Confidence:** HIGH - Standard chord recognition algorithm.
+
+**Source:** [Chord Recognition GitHub Topics](https://github.com/topics/chord-recognition), [rust-music-theory library](https://github.com/ozankasikci/rust-music-theory) (MEDIUM confidence - community resources, well-established algorithm)
+
+## New SystemEvent Variants
+
+```rust
+// events.rs additions
+
+#[derive(Debug, Clone)]
+pub enum SystemEvent {
+    // === EXISTING variants ===
+    UserFinishedPlaying { events: Vec<MusicalEvent> },
+    UserPlaying,
+    ClaudeStreamDelta { delta: String },
+    ClaudeResponseComplete,
+    ClaudeError { error: String },
+    Shutdown,
+    Info { message: String },
+    Error { source: String, message: String },
+
+    // === NEW variants (if using Option B for MIDI playback actor) ===
+    PlayChord {
+        notes: Vec<u8>,
+        duration_ms: u64,
+    },
+
+    PlaybackComplete,
+}
+```
+
+**Note:** PlayChord and PlaybackComplete only needed if using separate MIDI playback actor (Option B). For Option A (direct call), no new events needed.
+
+## Data Flow Patterns
+
+### Pattern 1: Tool Use Loop (Synchronous Execution in Stream)
+
+**Flow:**
+```
+User plays Dm7 chord
+    ↓
+MIDI Monitor detects pause (1500ms)
+    ↓
+UserFinishedPlaying { events: [Notes{notes: [62,65,69,72], duration: 500}] }
+    ↓
+Conversation Manager receives event
+    ↓
+Recognize chords: Dm7
+    ↓
+Format for Claude: "I played: Dm7 (D, F, A, C)"
+    ↓
+Send to Claude API with tool definition (play_chord)
+    ↓
+Claude streams response:
+    ├─ ContentBlockDelta(TextDelta): "That's a ii chord. Try resolving to G7..."
+    ├─ ContentBlockStart(ToolUse): play_chord
+    ├─ ContentBlockDelta(InputJsonDelta): '{"notes": [67,71,74,77], "duration_ms": 1000}'
+    ├─ ContentBlockStop → Execute tool:
+    │   ├─ Parse JSON
+    │   ├─ play_musical_events(&mut conn_out, [Notes{notes: [67,71,74,77], duration: 1000}])
+    │   │   └─ BLOCKS for 1000ms (acceptable)
+    │   └─ Add tool_result to history
+    ├─ ContentBlockDelta(TextDelta): "That G7 creates tension that wants to resolve..."
+    └─ MessageStop
+        ↓
+Terminal UI displays full response
+```
+
+**Critical:** Tool execution is INLINE with streaming, not separate task.
+
+### Pattern 2: Chord Recognition (Dual-Purpose Pure Function)
+
+**Flow:**
+```
+UserFinishedPlaying { events }
+    ↓
+    ├──→ Terminal UI Actor
+    │    └─ recognize_chords_in_events(events)
+    │       └─ Display: "You played: Dm7"
+    │
+    └──→ Conversation Manager Actor
+         └─ format_musical_events_as_json(events)
+            └─ recognize_chords_in_events(events)
+               └─ Append to prompt: "Recognized chords: Dm7"
+```
+
+**Trade-off:** Runs twice (cheap, <1ms for typical chord).
 
 ## Anti-Patterns to Avoid
 
-### Anti-Pattern 1: Blocking MIDI Callback
+### Anti-Pattern 1: Breaking Stream for Tool Execution
 
-**What people do:** Process events directly in the midir callback (parse, analyze, make decisions)
-
-**Why it's wrong:** MIDI callbacks must return quickly to avoid dropping events. Real-time audio/MIDI systems have strict latency requirements.
-
-**Do this instead:** Callback only appends to a lock-free queue or sends through a channel. Processing happens in a separate task.
-
+**What people might do:**
 ```rust
-// BAD
-fn midi_callback(timestamp: u64, message: &[u8], state: &mut State) {
-    let event = parse_midi(message); // Takes time
-    let analysis = analyze_event(&event); // Even more time
-    state.process(analysis); // Could block on mutex
-}
+// When tool_use detected:
+break;  // Exit stream loop
+execute_tool();
+// Restart new stream with tool_result
+let new_stream = client.stream(params_with_tool_result).await?;
+```
 
-// GOOD
-fn midi_callback(timestamp: u64, message: &[u8], collector: &mut Arc<Mutex<Collector>>) {
-    collector.lock().unwrap().messages.push((Instant::now(), message.to_vec()));
-    // Return immediately
+**Why it's wrong:**
+- Claude streaming expects continuous connection
+- Tool result should be added to history, stream continues naturally
+- Extra API call, loses accumulated state
+
+**Do this instead:** Handle tool_use WITHIN stream loop, let stream continue.
+
+### Anti-Pattern 2: Async Tool Execution with Channels
+
+**What people might do:**
+```rust
+// On tool_use:
+playback_tx.send(PlayChord { ... }).await?;
+// Wait for response
+let result = playback_rx.recv().await?;
+// Continue stream
+```
+
+**Why it's wrong:**
+- Stream processing paused waiting for playback
+- Race condition: stream may timeout
+- Unnecessary complexity
+
+**Do this instead:** Just call play_musical_events() synchronously. It's fast.
+
+### Anti-Pattern 3: Parsing Partial InputJsonDelta
+
+**What people might do:**
+```rust
+ContentBlockDelta::InputJsonDelta(json_delta) => {
+    // Try to parse immediately
+    let input: PlayChordInput = serde_json::from_str(&json_delta.partial_json)?;
+    execute_tool(input);  // WRONG - JSON incomplete!
 }
 ```
 
-### Anti-Pattern 2: Shared Mutable State Without Coordination
+**Why it's wrong:**
+- InputJsonDelta is PARTIAL - may be half a JSON object
+- Only complete at ContentBlockStop
+- Will fail to parse
 
-**What people do:** Access shared state from multiple actors without proper synchronization or message passing
+**Do this instead:** Accumulate all deltas until ContentBlockStop, then parse.
 
-**Why it's wrong:** Data races, inconsistent state, hard-to-debug concurrency issues
+### Anti-Pattern 4: Complex Chord Recognition Library
 
-**Do this instead:** Either use message passing exclusively OR use Arc<Mutex> with minimal critical sections
-
+**What people might do:**
 ```rust
-// BAD
-static mut CONVERSATION_HISTORY: Vec<Message> = Vec::new();
-
-// GOOD - Option 1: Message passing
-actor.send(AddMessage(msg)).await;
-
-// GOOD - Option 2: Synchronized access
-let history = Arc::new(Mutex::new(Vec::new()));
-// In actor
-{
-    let mut h = history.lock().unwrap();
-    h.push(msg);
-} // Lock released
+// Add dependency on full music theory library
+[dependencies]
+music_note = "1.0"
+rust_music_theory = "0.3"
+chord_detector = "0.1"
 ```
 
-### Anti-Pattern 3: Unbounded Message Channels
+**Why it's wrong (for v2):**
+- Over-engineering for simple chord identification
+- Extra dependencies, compilation time
+- Jazz chords (ii-V-I, tritone subs) don't need complex library
 
-**What people do:** Use `mpsc::unbounded_channel()` everywhere
+**Do this instead:** Implement simple pattern matcher (shown above). 20 lines covers 90% of jazz chords.
 
-**Why it's wrong:** If producer is faster than consumer, memory grows without limit. In real-time MIDI, this can cause OOM.
+## Build Order (Integration Phases)
 
-**Do this instead:** Use bounded channels with appropriate buffer sizes. Handle send failures gracefully.
+### Phase 1: Chord Recognition (Low Risk)
+**Duration:** 1 plan
 
-```rust
-// BAD
-let (tx, rx) = mpsc::unbounded_channel();
+1. Create `src/chord.rs` with pure functions
+2. Add ChordInfo to types or chord module
+3. Unit tests with known chords
+4. Integrate into Terminal UI display
+5. Test: User plays Dm7, sees "You played: Dm7"
 
-// GOOD
-let (tx, rx) = mpsc::channel(100); // Buffer up to 100 messages
+**Why first:** No dependencies, pure function, immediate user value.
 
-// Handle send failure
-match tx.try_send(msg) {
-    Ok(_) => {},
-    Err(TrySendError::Full(_)) => {
-        // Log warning, drop oldest, or apply backpressure
-    }
-    Err(TrySendError::Closed(_)) => {
-        // Actor shut down
-    }
-}
-```
+### Phase 2: MIDI Output Wiring (Medium Risk)
+**Duration:** Part of tool use plan
 
-### Anti-Pattern 4: Ignoring Claude API Token Limits
+1. Add MIDI output connection to main.rs
+2. Pass to Conversation Manager (Option A) OR spawn actor (Option B)
+3. Test with manual play_musical_events() call
+4. Verify MIDI output works independently
 
-**What people do:** Append to conversation history indefinitely
+**Why second:** Proves hardware layer before adding Claude complexity.
 
-**Why it's wrong:** Eventually hits token limit (200K for Claude Opus 4.6, but still finite). Request fails or costs spike.
+### Phase 3: Tool Use Loop (High Risk)
+**Duration:** 1-2 plans
 
-**Do this instead:** Implement sliding window or conversation summarization
+1. Add tool definition to Claude API params
+2. Handle MessageStreamEvent::ContentBlockStart
+3. Handle ContentBlockDelta::InputJsonDelta accumulation
+4. Handle ContentBlockStop → parse JSON → execute tool
+5. Add tool_result to history
+6. Verify stream continues with text response
+7. End-to-end test: Claude decides to demonstrate chord
 
-```rust
-// BAD
-fn add_message(&mut self, msg: Message) {
-    self.history.push(msg); // Forever
-}
+**Why third:** Most complex, depends on Phase 2.
 
-// GOOD
-fn add_message(&mut self, msg: Message) {
-    self.history.push(msg);
+### Phase 4: Chord Recognition in Claude Input (Low Risk)
+**Duration:** Part of Phase 3
 
-    // Keep only last 20 turns (40 messages)
-    if self.history.len() > 40 {
-        self.history.drain(..20);
-    }
-}
-```
+1. Add chord recognition to format_musical_events_as_json()
+2. Test that Claude references chord names
+3. Verify improved teaching quality
 
-### Anti-Pattern 5: Tight Coupling Between UI and Business Logic
+**Why fourth:** Enhancement after core loop working.
 
-**What people do:** Make Claude API calls directly from terminal rendering code
+## Risk Assessment
 
-**Why it's wrong:** UI blocks during API calls, can't show loading indicators, hard to test
+| Component | Risk | Mitigation |
+|-----------|------|------------|
+| Chord Recognition | LOW | Well-understood algorithm, pure function |
+| MIDI Output Wiring | LOW | Direct midir connection, follows existing pattern |
+| Tool Use Loop | HIGH | Complex event handling, follow official docs exactly |
+| Streaming + Blocking | MEDIUM | Verify tokio handles sync calls correctly (should be fine) |
+| Tool Input Parsing | MEDIUM | Careful JSON accumulation, handle partial deltas |
 
-**Do this instead:** Use actor pattern to separate UI rendering from API calls. Send events to trigger actions.
+**Highest Risk:** Tool use loop integration. Requires careful handling of all MessageStreamEvent types.
 
-```rust
-// BAD
-fn render_ui(terminal: &mut Terminal, state: &mut AppState) {
-    terminal.draw(|f| {
-        // Render widgets
-        if state.needs_claude_response {
-            let response = call_claude_api().await; // BLOCKS UI
-            state.add_response(response);
-        }
-    });
-}
+**Mitigation:** Follow official Claude docs exactly, handle all event types explicitly, extensive testing.
 
-// GOOD
-// In UI actor
-if key.code == KeyCode::Enter {
-    event_sender.send(SystemEvent::RequestClaudeResponse).await;
-}
+## Integration Checklist
 
-// API call happens in conversation actor, UI stays responsive
-```
+**Before starting Phase 3 (Tool Use):**
+- [ ] Chord recognition working in Terminal UI
+- [ ] MIDI output connection established
+- [ ] play_musical_events() verified with manual test
+- [ ] claudius 0.16.0 documentation reviewed
+- [ ] Tool definition JSON schema prepared
 
-## Scaling Considerations
-
-This is a single-user desktop application. Traditional scaling concerns (horizontal scaling, load balancing) don't apply.
-
-| Scale | Architecture Adjustments |
-|-------|--------------------------|
-| Single user (current) | Actor pattern with tokio is appropriate. No special considerations. |
-| Multiple concurrent lessons | Not applicable - one lesson at a time per app instance |
-| Long conversations (100+ turns) | Implement sliding window in conversation manager (keep last 40 messages) |
-
-### Scaling Priorities
-
-1. **First bottleneck:** Conversation token usage (around 50+ turns)
-   - **Fix:** Implement sliding window, keeping last 20 turns
-   - **Alternative:** Add conversation summarization for context preservation
-
-2. **Second bottleneck:** MIDI event buffer overflow during very fast playing
-   - **Fix:** Use bounded channels with larger buffer (500-1000 events)
-   - **Monitoring:** Log when buffer approaches full
-
-## Integration Points
-
-### External Services
-
-| Service | Integration Pattern | Notes |
-|---------|---------------------|-------|
-| Claude API | HTTP REST via reqwest or anthropic SDK | Requires API key in env/config. Rate limits: 4000 RPM for Opus 4.6. Handle rate limit errors (429) with exponential backoff. |
-| MIDI Input Device | midir callback registration | Configured via config.toml. Must handle device disconnection gracefully. |
-| MIDI Output Device | midir connection | Configured via config.toml. Must handle device disconnection gracefully. |
-
-### Internal Boundaries
-
-| Boundary | Communication | Notes |
-|----------|---------------|-------|
-| MIDI Monitor ↔ Main Orchestrator | mpsc channel (SystemEvent) | Unidirectional: Monitor emits events only |
-| Conversation Manager ↔ Main Orchestrator | mpsc channel (bidirectional) | Commands in, responses out |
-| Terminal UI ↔ Main Orchestrator | mpsc channel (bidirectional) | Display commands in, user actions out |
-| MIDI Monitor ↔ Pause Detector | Shared state (Arc<Mutex<LastNoteOff>>) | Pause detector may be embedded in Monitor |
-| Conversation Manager ↔ Claude API | Direct HTTP calls | Async, handles errors and retries |
-
-## Build Order Implications
-
-Based on component dependencies, recommended build order:
-
-### Phase 1: Foundation
-1. Define SystemEvent enum and message types (no dependencies)
-2. Extract and refine MusicalEvent types (already exist, just organize)
-3. Create actor handle pattern boilerplate (generic, reusable)
-
-### Phase 2: Core Actors (can be parallel)
-1. MIDI Monitor Actor
-   - Depends on: MusicalEvent types, SystemEvent
-   - Delivers: Event stream on user pause
-2. Conversation Manager Actor
-   - Depends on: SystemEvent, MusicalEvent types
-   - Delivers: Claude API integration
-3. Terminal UI Actor
-   - Depends on: SystemEvent
-   - Delivers: Display capability
-
-### Phase 3: Integration
-1. Main orchestrator that spawns all actors
-   - Depends on: All actors
-   - Delivers: Event routing logic
-2. Pause detection integration
-   - Depends on: MIDI Monitor
-   - Delivers: UserFinishedPlaying events
-
-### Phase 4: Polish
-1. Error handling and graceful shutdown
-2. Configuration management (thresholds, API keys)
-3. MIDI playback for Claude responses
-
-**Critical path:** SystemEvent → MIDI Monitor → Pause Detection → Conversation Manager → Terminal UI → Orchestrator
-
-**Parallelizable:** MIDI Monitor, Conversation Manager, Terminal UI can be built simultaneously after SystemEvent is defined.
+**During Phase 3:**
+- [ ] Tool definition added to Claude params
+- [ ] All MessageStreamEvent types handled
+- [ ] InputJsonDelta accumulation tested
+- [ ] Tool execution happens at ContentBlockStop
+- [ ] tool_result added to history correctly
+- [ ] Stream continues after tool execution
+- [ ] Error handling for invalid tool input
+- [ ] End-to-end test: User plays → Claude suggests → Claude plays
 
 ## Sources
 
-### High Confidence (Official Documentation)
-- [Actors with Tokio - Alice Ryhl](https://ryhl.io/blog/actors-with-tokio/)
-- [Async Template Structure - Ratatui](https://ratatui.github.io/async-template/02-structure.html)
-- [Claude Messages API Examples](https://platform.claude.com/docs/en/api/messages-examples)
-- [Tokio MPSC Documentation](https://docs.rs/tokio/latest/tokio/sync/mpsc/index.html)
+**Claude Tool Use (HIGH confidence - official):**
+- [Streaming Messages - Claude API Docs](https://platform.claude.com/docs/en/build-with-claude/streaming)
+- [How to implement tool use - Claude API Docs](https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use)
+- [Fine-grained tool streaming - Claude Docs](https://platform.claude.com/docs/en/agents-and-tools/tool-use/fine-grained-tool-streaming)
 
-### Medium Confidence (Technical Articles & Research)
-- [Building Actor Model in Rust using Tokio](https://medium.com/@p4524888/leveraging-rusts-tokio-library-for-asynchronous-actor-model-cf6d477afb19)
-- [Mastering Tokio: Building mpsc Channels](https://medium.com/@CodeWithPurpose/mastering-tokio-building-mpsc-channels-for-maximum-throughput-afb15ca64260)
-- [Async Ratatui GitHub](https://github.com/d-holguin/async-ratatui)
-- [TUI Chat with Ratatui and Tokio](https://github.com/nonscalar/tuichat)
-- [LLM Context Management Guide](https://eval.16x.engineer/blog/llm-context-management-guide)
-- [Conversation State Management Approaches](https://medium.com/@dlaytonj2/conversation-state-management-three-approaches-63591aaebf95)
+**Claudius Rust SDK (MEDIUM-HIGH confidence):**
+- [Claudius on crates.io](https://crates.io/crates/claudius) - v0.16.0 confirmed
+- [Claudius on Lib.rs](https://lib.rs/crates/claudius) - SDK description
+- [Claudius docs.rs](https://docs.rs/claudius/0.16.0/claudius/) - API types
 
-### Domain Research (Pause Detection)
-- [Max Cookbook - Audio Event Detection](https://music.arts.uci.edu/dobrian/maxcookbook/detect-when-audio-event-occurs)
-- [Rhasspy Silence Detection](https://github.com/rhasspy/rhasspy-silence)
+**Chord Recognition (MEDIUM confidence - community):**
+- [chord-recognition GitHub Topics](https://github.com/topics/chord-recognition) - Algorithm examples
+- [rust-music-theory library](https://github.com/ozankasikci/rust-music-theory) - Rust implementation reference
+- [music-note crate](https://docs.rs/music-note) - Alternative library
+- [Chord Detector and Chromagram](https://github.com/adamstark/Chord-Detector-and-Chromagram) - Academic implementation
 
-### Technology Ecosystem
-- [midir - Cross-platform MIDI](https://github.com/Boddlnagg/midir)
-- [Tokio Official Site](https://tokio.rs/)
-- [Ratatui Official Site](https://ratatui.rs/)
+**Actor Pattern (HIGH confidence - existing v1):**
+- [Actors with Tokio - Alice Ryhl](https://ryhl.io/blog/actors-with-tokio/) - Used in Phase 1
+- Current codebase: Phase 1-3 implementation
 
 ---
-*Architecture research for: MidiChat - Real-time MIDI-AI Music Teaching System*
-*Researched: 2026-02-11*
+*Architecture research for: AI MIDI Playback & Chord Recognition*
+*Focus: Integration with existing v1 actor architecture*
+*Researched: 2026-02-13*
