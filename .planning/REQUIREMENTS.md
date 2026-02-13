@@ -81,20 +81,20 @@
 | LOOP-05 | Phase 3 | ✓ Complete |
 | LOOP-06 | Phase 3 | ✓ Complete |
 | LOOP-07 | Phase 3 | ✓ Complete |
-| CHORD-01 | — | Pending |
-| CHORD-02 | — | Pending |
-| CHORD-03 | — | Pending |
-| PLAY-01 | — | Pending |
-| PLAY-02 | — | Pending |
-| PLAY-03 | — | Pending |
-| PLAY-04 | — | Pending |
+| CHORD-01 | Phase 4 | Pending |
+| CHORD-02 | Phase 4 | Pending |
+| CHORD-03 | Phase 4 | Pending |
+| PLAY-01 | Phase 5 | Pending |
+| PLAY-02 | Phase 5 | Pending |
+| PLAY-03 | Phase 5 | Pending |
+| PLAY-04 | Phase 5 | Pending |
 
 **Coverage:**
 - v1 requirements: 7 total (7 complete)
 - v2 requirements: 7 total (0 complete)
-- Mapped to phases: 7 (v1 only — v2 pending roadmap)
-- Unmapped: 7 (v2)
+- Mapped to phases: 14/14 (100%)
+- Unmapped: 0
 
 ---
 *Requirements defined: 2026-02-11*
-*Last updated: 2026-02-12 after v2.0 milestone requirements*
+*Last updated: 2026-02-13 after v2.0 roadmap creation*

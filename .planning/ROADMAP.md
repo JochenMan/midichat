@@ -1,14 +1,23 @@
 # Roadmap: MidiChat
 
 **Created:** 2026-02-11
-**Depth:** Quick (3-5 phases)
-**Coverage:** 7/7 v1 requirements mapped
+**Depth:** Quick (3-5 phases per milestone)
+
+## Milestones
+
+- ✅ **v1.0 Always-Listening Conversation Loop** - Phases 1-3 (shipped 2026-02-12)
+- 🚧 **v2.0 AI Playback & Chord Recognition** - Phases 4-5 (in progress)
 
 ## Overview
 
-MidiChat transforms from a passive MCP tool server into an active, always-listening AI music teacher. The roadmap delivers three core capabilities sequentially: foundational architecture for actor-based concurrency, MIDI monitoring with automatic pause detection, and Claude-driven conversational loop with streaming responses. Each phase builds on the previous, enabling end-to-end verification at each milestone.
+**v1.0:** Established always-listening MIDI conversation foundation with actor-based architecture, pause detection, and Claude streaming integration.
+
+**v2.0:** Adds two transformative capabilities: Claude-driven MIDI playback via tool use, and intelligent chord recognition with display. The app now recognizes what you play ("You played: Dm7") and Claude can demonstrate chords on your keyboard during conversation.
 
 ## Phases
+
+<details>
+<summary>✅ v1.0 Always-Listening Conversation Loop (Phases 1-3) - SHIPPED 2026-02-12</summary>
 
 ### Phase 1: Foundation & Architecture
 
@@ -29,8 +38,8 @@ MidiChat transforms from a passive MCP tool server into an active, always-listen
 **Plans:** 2 plans
 
 Plans:
-- [ ] 01-01-PLAN.md -- Dependency overhaul, module structure, and SystemEvent message types
-- [ ] 01-02-PLAN.md -- Actor infrastructure with terminal UI and graceful shutdown
+- [x] 01-01-PLAN.md -- Dependency overhaul, module structure, and SystemEvent message types
+- [x] 01-02-PLAN.md -- Actor infrastructure with terminal UI and graceful shutdown
 
 **Status:** Complete (2026-02-12)
 
@@ -85,30 +94,98 @@ Plans:
 **Plans:** 2 plans
 
 Plans:
-- [ ] 03-01-PLAN.md -- Conversation manager actor with Claude streaming and event forwarding
-- [ ] 03-02-PLAN.md -- Orchestrator wiring with dual-channel topology and end-to-end verification
+- [x] 03-01-PLAN.md -- Conversation manager actor with Claude streaming and event forwarding
+- [x] 03-02-PLAN.md -- Orchestrator wiring with dual-channel topology and end-to-end verification
 
-**Status:** In Progress
+**Status:** Complete (2026-02-12)
+
+</details>
+
+---
+
+### 🚧 v2.0 AI Playback & Chord Recognition (In Progress)
+
+**Milestone Goal:** Claude can demonstrate musical ideas by playing chords on the user's keyboard, and the app displays recognized chord names instead of raw MIDI numbers.
+
+#### Phase 4: Chord Recognition
+
+**Goal:** App recognizes and displays chord names from MIDI note groups
+
+**Dependencies:** Phase 3 (requires working conversation loop)
+
+**Requirements:**
+- CHORD-01: App displays recognized chord names from MIDI note groups in terminal
+- CHORD-02: App handles single notes, intervals, and common chord qualities
+- CHORD-03: Claude receives chord names instead of raw MIDI numbers in conversation context
+
+**Success Criteria:**
+1. User sees recognized chord name (e.g., "Dm7", "G7", "Cmaj7") displayed in terminal after playing
+2. App correctly identifies single notes, intervals, and common chord qualities (major, minor, dominant 7, diminished, augmented, sus)
+3. App displays chord inversions correctly (e.g., "C major (1st inversion)" for C/E)
+4. Claude receives chord names instead of raw MIDI numbers in conversation context
+5. Edge cases handled gracefully (single notes shown as note names, clusters shown as "notes", ambiguous chords labeled)
+
+**Plans:** TBD
+
+Plans:
+- [ ] TBD (to be defined during planning)
+
+**Status:** Not started
+
+---
+
+#### Phase 5: MIDI Output & Tool Use Integration
+
+**Goal:** Claude can play chords on the user's keyboard via tool use
+
+**Dependencies:** Phase 4 (requires chord recognition for enriched Claude context)
+
+**Requirements:**
+- PLAY-01: Claude can play chords on the user's keyboard via tool use (play_chord tool)
+- PLAY-02: MIDI feedback loop prevention
+- PLAY-03: MIDI playback is non-blocking
+- PLAY-04: Terminal UI shows visual indicator when Claude plays a chord
+
+**Success Criteria:**
+1. Claude can call play_chord tool during conversation streaming
+2. User hears chord played on their MIDI keyboard when Claude demonstrates
+3. Terminal shows visual indicator when Claude plays (e.g., "Claude played: Dm7")
+4. MIDI feedback loop is prevented — Claude's playback does not trigger a new conversation turn
+5. Text streaming continues without stalling during chord playback (non-blocking)
+
+**Plans:** TBD
+
+Plans:
+- [ ] TBD (to be defined during planning)
+
+**Status:** Not started
 
 ---
 
 ## Progress
 
-| Phase | Status | Requirements | Success Criteria |
-|-------|--------|--------------|------------------|
-| 1 - Foundation & Architecture | Complete | Infrastructure | 5 criteria |
-| 2 - MIDI Monitoring & Pause Detection | Complete | LOOP-01, LOOP-02 | 5 criteria |
-| 3 - Claude Integration & Conversation Loop | In Progress | LOOP-03, LOOP-04, LOOP-05, LOOP-06, LOOP-07 | 5 criteria |
+**Execution Order:**
+Phases execute in numeric order: 1 → 2 → 3 → 4 → 5
 
-**Overall Progress:** 2/3 phases complete (67%)
+| Phase | Milestone | Requirements | Plans | Status | Completed |
+|-------|-----------|--------------|-------|--------|-----------|
+| 1. Foundation & Architecture | v1.0 | Infrastructure | 2/2 | Complete | 2026-02-12 |
+| 2. MIDI Monitoring & Pause Detection | v1.0 | LOOP-01, LOOP-02 | 1/1 | Complete | 2026-02-12 |
+| 3. Claude Integration & Conversation Loop | v1.0 | LOOP-03 to LOOP-07 | 2/2 | Complete | 2026-02-12 |
+| 4. Chord Recognition | v2.0 | CHORD-01 to CHORD-03 | 0/? | Not started | - |
+| 5. MIDI Output & Tool Use Integration | v2.0 | PLAY-01 to PLAY-04 | 0/? | Not started | - |
 
-**Requirements Coverage:** 7/7 v1 requirements mapped (100%)
+**Overall Progress:** 3/5 phases complete (60%)
+
+**Requirements Coverage:**
+- v1.0: 7/7 requirements mapped (100%)
+- v2.0: 7/7 requirements mapped (100%)
 
 ---
 
 ## Notes
 
-### Phase Rationale
+### v1.0 Phase Rationale
 
 **Phase 1 (Foundation):** Must establish message-passing architecture before any features. Actor model with Tokio is the proven pattern for concurrent MIDI, API, and UI systems. This phase creates the skeleton that Phases 2-3 flesh out.
 
@@ -116,20 +193,41 @@ Plans:
 
 **Phase 3 (Conversation Loop):** Completes the v1 value proposition. With MIDI monitoring proven, this phase adds Claude integration and closes the loop: pause triggers API call, response streams back, user can play again. This is the full "seamless conversation" experience.
 
+### v2.0 Phase Rationale
+
+**Phase 4 (Chord Recognition first):** Pure function with zero dependencies on tool use or MIDI output. Immediate user value ("You played: Dm7"). De-risks music theory algorithms before they become part of Claude's input context. Proves inversion detection works correctly.
+
+**Phase 5 (Tool Use second):** Core new capability requiring careful stream event handling. All playback requirements are tightly coupled (tool definition, execution, feedback prevention, non-blocking I/O, UI indicator). Most complex phase due to multi-turn tool use loop within streaming API. Highest risk, tackled after chord recognition is proven.
+
+**Dependency chain:** Phase 4 (standalone) → Phase 5 (uses Phase 4 chord names for Claude context enrichment).
+
 ### Depth Calibration
 
-Quick depth (3-5 phases) applied by combining tightly coupled requirements into minimal delivery boundaries. All 7 LOOP requirements contribute to one capability (conversation loop), so they're split only where verification boundaries exist: (1) infrastructure works, (2) MIDI detection works, (3) full cycle works.
+Quick depth (3-5 phases per milestone) applied:
+- v1.0: 3 phases (minimal delivery boundaries for foundational capability)
+- v2.0: 2 phases (natural clustering: chord recognition standalone, all playback requirements coupled)
+
+### Coverage Validation
+
+**v2.0 Requirements Mapped:**
+- CHORD-01 → Phase 4
+- CHORD-02 → Phase 4
+- CHORD-03 → Phase 4
+- PLAY-01 → Phase 5
+- PLAY-02 → Phase 5
+- PLAY-03 → Phase 5
+- PLAY-04 → Phase 5
+
+Coverage: 7/7 v2.0 requirements (100%)
 
 ### Research Integration
 
-Research identified 5-phase structure with separate phases for real-time safety, streaming improvements, and jazz theory. However, v1 requirements don't include those features (they're v2: MUSC-01 to MUSC-05, JAZZ-01 to JAZZ-03, QOL-01 to QOL-04). This roadmap delivers only v1 requirements; advanced features deferred to future milestones.
+Research identified critical pitfalls and prevention strategies:
+- **Phase 4:** Inversion detection, single note handling, enharmonic spelling
+- **Phase 5:** MIDI feedback loop prevention, tool use stream events, blocking I/O, tool result response
 
-Research flags noted:
-- Phase 2 may need research on lock-free MIDI callbacks (ringbuf, basedrop)
-- Phase 3 may need research on streaming structured data from Claude
-
-These will be addressed during `/gsd:plan-phase` if complexity emerges.
+All pitfalls have concrete mitigation plans documented in research/SUMMARY.md.
 
 ---
 
-*Last updated: 2026-02-12 after phase 3 planning complete*
+*Last updated: 2026-02-13 after v2.0 roadmap creation*
