@@ -125,10 +125,11 @@ Plans:
 4. Claude receives chord names instead of raw MIDI numbers in conversation context
 5. Edge cases handled gracefully (single notes shown as note names, clusters shown as "notes", ambiguous chords labeled)
 
-**Plans:** TBD
+**Plans:** 2 plans
 
 Plans:
-- [ ] TBD (to be defined during planning)
+- [ ] 04-01-PLAN.md -- Chord recognition module with TDD (pure function, music-note crate)
+- [ ] 04-02-PLAN.md -- Integrate chord names into terminal UI and Claude conversation context
 
 **Status:** Not started
 
@@ -172,7 +173,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5
 | 1. Foundation & Architecture | v1.0 | Infrastructure | 2/2 | Complete | 2026-02-12 |
 | 2. MIDI Monitoring & Pause Detection | v1.0 | LOOP-01, LOOP-02 | 1/1 | Complete | 2026-02-12 |
 | 3. Claude Integration & Conversation Loop | v1.0 | LOOP-03 to LOOP-07 | 2/2 | Complete | 2026-02-12 |
-| 4. Chord Recognition | v2.0 | CHORD-01 to CHORD-03 | 0/? | Not started | - |
+| 4. Chord Recognition | v2.0 | CHORD-01 to CHORD-03 | 0/2 | Not started | - |
 | 5. MIDI Output & Tool Use Integration | v2.0 | PLAY-01 to PLAY-04 | 0/? | Not started | - |
 
 **Overall Progress:** 3/5 phases complete (60%)
@@ -230,4 +231,4 @@ All pitfalls have concrete mitigation plans documented in research/SUMMARY.md.
 
 ---
 
-*Last updated: 2026-02-13 after v2.0 roadmap creation*
+*Last updated: 2026-02-14 after Phase 4 planning*
