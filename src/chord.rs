@@ -1,14 +1,162 @@
+use music_note::midi::MidiNote;
+
+/// Convert a MIDI note number to a human-readable note name (e.g., 60 -> "C4").
+fn note_name(midi: u8) -> String {
+    let note = MidiNote::from_byte(midi);
+    format!("{}{}", note.pitch(), note.octave())
+}
+
+/// Get the pitch class name (0-11) using sharps (e.g., 0 -> "C", 1 -> "C#").
+/// Uses MIDI note 60+pc (octave 4) to derive the pitch display name.
+fn pitch_class_name(pc: u8) -> String {
+    let note = MidiNote::from_byte(60 + (pc % 12));
+    format!("{}", note.pitch())
+}
+
+/// Chord quality interval patterns: (sorted_intervals_from_root, display_suffix).
+///
+/// Intervals include 0 (the root) and are in semitones. The algorithm tries each
+/// note in the chord as the potential root and checks whether the resulting interval
+/// set matches any known pattern.
+const CHORD_PATTERNS: &[(&[u8], &str)] = &[
+    // Triads
+    (&[0, 4, 7], "major"),
+    (&[0, 3, 7], "minor"),
+    (&[0, 3, 6], "diminished"),
+    (&[0, 4, 8], "augmented"),
+    (&[0, 5, 7], "sus4"),
+    (&[0, 2, 7], "sus2"),
+    // 7th chords
+    (&[0, 4, 7, 10], "dom7"),
+    (&[0, 4, 7, 11], "maj7"),
+    (&[0, 3, 7, 10], "min7"),
+    (&[0, 3, 6, 9], "dim7"),
+    (&[0, 3, 6, 10], "halfdim7"),
+    (&[0, 3, 7, 11], "minmaj7"),
+];
+
+/// Try to match a sorted interval set against known chord patterns.
+/// Returns the internal quality identifier if matched.
+fn match_quality(intervals: &[u8]) -> Option<&'static str> {
+    for (pattern, quality) in CHORD_PATTERNS {
+        if intervals == *pattern {
+            return Some(quality);
+        }
+    }
+    None
+}
+
+/// Determine inversion based on which chord tone is in the bass.
+///
+/// `bass_pc` is the pitch class of the lowest note.
+/// `root_pc` is the pitch class of the identified chord root.
+/// `intervals` is the sorted interval set including 0 (root).
+///
+/// Returns None for root position, Some("Nth inv") for inversions.
+fn inversion_label(bass_pc: u8, root_pc: u8, intervals: &[u8]) -> Option<&'static str> {
+    if bass_pc == root_pc {
+        return None; // Root position
+    }
+    let bass_interval = (bass_pc + 12 - root_pc) % 12;
+    match intervals.iter().position(|&i| i == bass_interval) {
+        Some(1) => Some("1st inv"), // 3rd in bass (for triads or 7th chords)
+        Some(2) => Some("2nd inv"), // 5th in bass (triads) or 3rd in bass (7th chords)
+        Some(3) => Some("3rd inv"), // 7th in bass (7th chords only)
+        _ => None,
+    }
+}
+
+/// Format chord name from root name and quality identifier.
+fn format_chord(root: &str, quality: &str) -> String {
+    match quality {
+        "major" => format!("{} major", root),
+        "minor" => format!("{}m", root),
+        "diminished" => format!("{}dim", root),
+        "augmented" => format!("{}aug", root),
+        "sus4" => format!("{}sus4", root),
+        "sus2" => format!("{}sus2", root),
+        "dom7" => format!("{}7", root),
+        "maj7" => format!("{}maj7", root),
+        "min7" => format!("{}m7", root),
+        "dim7" => format!("{}dim7", root),
+        "halfdim7" => format!("{}m7b5", root),
+        "minmaj7" => format!("{}mMaj7", root),
+        _ => format!("{} {}", root, quality),
+    }
+}
+
 /// Recognize MIDI note numbers and return a human-readable chord/note description.
 ///
+/// # Behavior
+/// - Empty: returns "nothing"
+/// - Single note: returns note name with octave (e.g., "C4")
+/// - Two notes: returns both note names sorted low to high (e.g., "C4, G4")
+/// - Three or four notes: attempts chord recognition with inversion detection
+/// - Five+ notes or no match: returns all note names sorted low to high
+///
 /// # Examples
-/// - Single note: `recognize_notes(&[60])` -> "C4"
-/// - Interval: `recognize_notes(&[60, 67])` -> "C4, G4"
-/// - Triad: `recognize_notes(&[60, 64, 67])` -> "C major"
-/// - 7th: `recognize_notes(&[60, 64, 67, 70])` -> "C7"
-/// - Inversion: `recognize_notes(&[64, 67, 72])` -> "C major (1st inv)"
-pub fn recognize_notes(_notes: &[u8]) -> String {
-    // TODO: implement
-    "not implemented".to_string()
+/// ```
+/// // Single note
+/// assert_eq!(recognize_notes(&[60]), "C4");
+/// // Triad
+/// assert_eq!(recognize_notes(&[60, 64, 67]), "C major");
+/// // 7th chord
+/// assert_eq!(recognize_notes(&[60, 64, 67, 70]), "C7");
+/// // Inversion
+/// assert_eq!(recognize_notes(&[64, 67, 72]), "C major (1st inv)");
+/// ```
+pub fn recognize_notes(notes: &[u8]) -> String {
+    if notes.is_empty() {
+        return "nothing".to_string();
+    }
+
+    if notes.len() == 1 {
+        return note_name(notes[0]);
+    }
+
+    if notes.len() == 2 {
+        let mut sorted = notes.to_vec();
+        sorted.sort();
+        return format!("{}, {}", note_name(sorted[0]), note_name(sorted[1]));
+    }
+
+    // Get unique pitch classes, sorted ascending
+    let pitch_classes: Vec<u8> = {
+        let mut set = std::collections::BTreeSet::new();
+        for &n in notes {
+            set.insert(n % 12);
+        }
+        set.into_iter().collect()
+    };
+
+    // Find the lowest (bass) note's pitch class
+    let bass_pc = notes.iter().min().unwrap() % 12;
+
+    // Try each pitch class as the potential root
+    for &root_pc in &pitch_classes {
+        // Calculate intervals from this root (all become 0-11, sorted)
+        let mut intervals: Vec<u8> = pitch_classes
+            .iter()
+            .map(|&pc| (pc + 12 - root_pc) % 12)
+            .collect();
+        intervals.sort();
+
+        if let Some(quality) = match_quality(&intervals) {
+            let root_name = pitch_class_name(root_pc);
+            let chord_name = format_chord(&root_name, quality);
+
+            let inv = inversion_label(bass_pc, root_pc, &intervals);
+            return match inv {
+                Some(label) => format!("{} ({label})", chord_name),
+                None => chord_name,
+            };
+        }
+    }
+
+    // No chord match — list all note names sorted low to high
+    let mut sorted = notes.to_vec();
+    sorted.sort();
+    sorted.iter().map(|&n| note_name(n)).collect::<Vec<_>>().join(", ")
 }
 
 #[cfg(test)]
@@ -118,19 +266,19 @@ mod tests {
 
     #[test]
     fn test_c_major_first_inversion() {
-        // E-G-C (E in bass, root C is on top)
+        // E-G-C (E is bass note at midi 64, root C is at midi 72)
         assert_eq!(recognize_notes(&[64, 67, 72]), "C major (1st inv)");
     }
 
     #[test]
     fn test_c_major_second_inversion() {
-        // G-C-E (G in bass)
+        // G-C-E (G is bass note at midi 67)
         assert_eq!(recognize_notes(&[67, 72, 76]), "C major (2nd inv)");
     }
 
     #[test]
     fn test_c7_first_inversion() {
-        // E-G-Bb-C (E in bass)
+        // E-G-Bb-C (E is bass at midi 64)
         assert_eq!(recognize_notes(&[64, 67, 70, 72]), "C7 (1st inv)");
     }
 
@@ -164,7 +312,7 @@ mod tests {
 
     #[test]
     fn test_f_sharp_major_triad() {
-        // F#-A#-C# (all in octave 4): 66, 70, 73
+        // F#-A#-C#: midi 66, 70, 73
         assert_eq!(recognize_notes(&[66, 70, 73]), "F# major");
     }
 }
