@@ -14,6 +14,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use crate::chord::recognize_notes;
 use crate::events::SystemEvent;
 use crate::types::MusicalEvent;
 
@@ -181,11 +182,8 @@ fn format_musical_events(events: &[MusicalEvent]) -> String {
     for event in events {
         match event {
             MusicalEvent::Notes { notes, duration_ms } => {
-                if notes.len() == 1 {
-                    parts.push(format!("note {} ({}ms)", notes[0], duration_ms));
-                } else {
-                    parts.push(format!("chord {:?} ({}ms)", notes, duration_ms));
-                }
+                let name = recognize_notes(notes);
+                parts.push(format!("{} ({}ms)", name, duration_ms));
             }
             MusicalEvent::Rest { duration_ms } => {
                 // Only show rests >= 500ms — shorter ones are polling artifacts
