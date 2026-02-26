@@ -8,6 +8,7 @@ use claudius::{
     MessageParamContent, MessageRole, MessageStreamEvent, Model,
 };
 
+use crate::chord::recognize_notes;
 use crate::events::SystemEvent;
 use crate::config::ClaudeConfig;
 use crate::types::MusicalEvent;
@@ -183,18 +184,34 @@ async fn handle_user_playing(
     Ok(())
 }
 
-/// Format musical events as JSON for Claude API input.
+/// Format musical events as human-readable text for Claude API input.
 ///
-/// Converts MusicalEvent Vec into Claude-understandable structured format
-/// with clear context about the data structure (research Pattern 3).
+/// Includes chord names alongside MIDI note numbers so Claude has both
+/// the recognized chord name (for quick understanding) and raw MIDI data
+/// (for precise analysis). Short rests (< 500ms) are filtered as polling artifacts.
 fn format_musical_events_as_json(events: &[MusicalEvent]) -> String {
-    // Use serde_json for proper escaping and formatting
-    let json = serde_json::to_string_pretty(&events)
-        .unwrap_or_else(|_| "[]".to_string());
-
+    let mut parts: Vec<String> = Vec::new();
+    for event in events {
+        match event {
+            MusicalEvent::Notes { notes, duration_ms } => {
+                let name = recognize_notes(notes);
+                parts.push(format!("- {} {:?} ({}ms)", name, notes, duration_ms));
+            }
+            MusicalEvent::Rest { duration_ms } => {
+                if *duration_ms >= 500 {
+                    parts.push(format!("- rest ({}ms)", duration_ms));
+                }
+            }
+        }
+    }
+    let events_text = if parts.is_empty() {
+        "some notes".to_string()
+    } else {
+        parts.join("\n")
+    };
     format!(
-        "I just played these musical events:\n\n```json\n{}\n```\n\nPlease respond as my piano teacher.",
-        json
+        "I just played these musical events:\n\n{}\n\nPlease respond as my piano teacher.",
+        events_text
     )
 }
 
@@ -203,7 +220,7 @@ fn format_musical_events_as_json(events: &[MusicalEvent]) -> String {
 /// Defines Claude's persona, role, and response format expectations
 /// (research Pattern 4).
 fn create_music_teacher_prompt() -> String {
-    r#"You are a jazz piano teacher having a real-time conversation through MIDI. The student plays something on their keyboard and you receive it as JSON with MIDI note numbers and durations.
+    r#"You are a jazz piano teacher having a real-time conversation through MIDI. The student plays something on their keyboard and you receive chord names with MIDI note numbers and durations — for example "C major [60, 64, 67] (500ms)".
 
 Your job:
 - Identify what they played: chord quality, voicing, key context (e.g., "Dm7 — that's a ii chord in C major")
@@ -213,10 +230,7 @@ Your job:
 - When suggesting chords, include the MIDI note numbers so they know exactly what to play
 - Explain the theory: why progressions work, voice leading, common patterns
 
-Keep responses short (2-4 sentences). Be direct, not cheesy. Talk like a musician, not a motivational poster. Skip the praise unless they do something genuinely interesting.
-
-MIDI reference: 60=C4, 62=D4, 64=E4, 65=F4, 67=G4, 69=A4, 71=B4, 72=C5.
-Sharps/flats: 61=C#4, 63=D#4, 66=F#4, 68=G#4, 70=A#4."#.to_string()
+Keep responses short (2-4 sentences). Be direct, not cheesy. Talk like a musician, not a motivational poster. Skip the praise unless they do something genuinely interesting."#.to_string()
 }
 
 /// Parse model string into claudius Model enum.
