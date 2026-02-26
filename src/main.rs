@@ -3,6 +3,7 @@ mod events;
 mod config;
 mod midi;
 mod actors;
+mod chord;
 
 use anyhow::Result;
 use tokio::sync::mpsc;

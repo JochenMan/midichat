@@ -1137,6 +1137,7 @@ dependencies = [
  "crossterm",
  "futures",
  "midir",
+ "music-note",
  "ratatui",
  "serde",
  "serde_json",
@@ -1184,6 +1185,15 @@ dependencies = [
  "log",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "music-note"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e2d70f970c4e4336396f1a56f28e315dbd4188109e680acfa5dd6475f475954"
+dependencies = [
+ "num-traits",
 ]
 
 [[package]]
