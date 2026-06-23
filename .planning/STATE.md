@@ -3,14 +3,14 @@ gsd_state_version: 1.0
 milestone: v2.0
 milestone_name: AI Playback & Chord Recognition
 status: executing
-stopped_at: Completed 05-01-PLAN.md
-last_updated: "2026-06-23T12:41:25.703Z"
+stopped_at: Completed 05-02-PLAN.md
+last_updated: "2026-06-23T12:46:53.591Z"
 progress:
   total_phases: 2
   completed_phases: 1
   total_plans: 5
-  completed_plans: 3
-  percent: 60
+  completed_plans: 4
+  percent: 80
 ---
 
 # Project State: MidiChat
@@ -26,9 +26,9 @@ progress:
 ## Current Position
 
 **Phase:** 05 of 05 (MIDI Output & Tool Use Integration) — EXECUTING
-**Plan:** 1 of 3 in current phase (05-01 complete)
-**Status:** Executing Phase 05 — 2 plans remaining (05-02, 05-03)
-**Progress:** [██████░░░░] 60%
+**Plan:** 3 of 3 in current phase (05-01, 05-02 complete)
+**Status:** Executing Phase 05 — 1 plan remaining (05-03)
+**Progress:** [████████░░] 80%
 
 ### Active Requirements
 
@@ -38,7 +38,7 @@ progress:
 - PLAY-01: PRIMITIVE READY — setup_midi_output() exists (non-panicking); full wiring in Plan 05-03
 - PLAY-02: PRIMITIVE READY — PlaybackGate + gated callback + clear_collector exist; driven by Plan 05-03
 - PLAY-03: SCOPE — blocking playback left as-is; Plan 05-03 wraps in spawn_blocking
-- PLAY-04: PENDING — UI indicator in Plan 05-02
+- PLAY-04: SATISFIED — SystemEvent::ClaudePlayedChord + Magenta terminal indicator (Plan 05-02); emitter wired in Plan 05-03
 
 ## Performance Metrics
 
@@ -53,7 +53,7 @@ progress:
 
 - Total phases: 2 (Phases 4-5)
 - Requirements: 7 total (CHORD-01 to CHORD-03, PLAY-01 to PLAY-04)
-- Progress: 3/7 requirements complete (CHORD-01, CHORD-02, CHORD-03 done; PLAY-01 to PLAY-04 pending)
+- Progress: 4/7 requirements complete (CHORD-01..03 + PLAY-04 done; PLAY-01/02/03 primitives ready, wiring in 05-03)
 - Phase coverage: 100% (all requirements mapped)
 
 **Phase 4 Plans Completed:**
@@ -68,6 +68,7 @@ progress:
 | Plan | Name | Duration | Tasks | Files |
 |------|------|----------|-------|-------|
 | 05-01 | MIDI Output & Feedback-Loop Primitives | 6 min | 2 | 2 |
+| 05-02 | Terminal UI ClaudePlayedChord Indicator | 2 min | 2 | 2 |
 
 ## Accumulated Context
 
@@ -90,6 +91,7 @@ progress:
 | 2026-06-23 | Playback gate as (SharedCollector, PlaybackGate) callback tuple | Drop Claude's own echo at the midir callback via Ordering::Relaxed load, no new struct | Feedback-loop prevention (PLAY-02) |
 | 2026-06-23 | Share SharedCollector out of midi_monitor via tokio oneshot | main.rs (Plan 03) hands the same handle to the conversation manager for clear_collector | Collector ownership for echo flush |
 | 2026-06-23 | Non-panicking setup_midi_output returning Option | Missing/unconfigured output port disables playback tool gracefully instead of crashing | PLAY-01, threat T-05-02 |
+| 2026-06-23 | ClaudePlayedChord carries name + notes; UI renders pre-computed name | Emitter computes name via recognize_notes; render arm uses it directly (no re-call), Magenta line resets in_claude_response | PLAY-04 UI indicator |
 
 ### Architecture Notes
 
@@ -125,14 +127,14 @@ progress:
 ### Last Session Summary
 
 **Date:** 2026-06-23
-**Activities:** Executed Phase 5 Plan 01 — added midi::setup_midi_output() (non-panicking, returns Option), PlaybackGate (Arc<AtomicBool>) type, gated collect_midi_callback that drops echo while Claude plays, clear_collector flush helper. Threaded the gate through midi_monitor::run and shared the SharedCollector via a tokio oneshot for Plan 03 wiring.
-**Outcome:** Plan 05-01 complete. PLAY-01/02/03 primitives in place. midi.rs + midi_monitor.rs free of compiler errors; the single remaining build error is localized to main.rs (old midi_monitor::run signature) and is resolved by Plan 05-03 as designed.
-**Stopped at:** Completed 05-01-PLAN.md
+**Activities:** Executed Phase 5 Plan 02 — added SystemEvent::ClaudePlayedChord { name: String, notes: Vec<u8> } and a terminal_ui handle_event render arm that appends a distinct Magenta line "♪ Claude played: {name} {notes:?}" and resets in_claude_response. PLAY-04 satisfied.
+**Outcome:** Plan 05-02 complete. events.rs + terminal_ui.rs free of compiler errors; the match in handle_event is exhaustive again. The single remaining build error stays localized to main.rs:94 (old midi_monitor::run signature from 05-01) and is resolved by Plan 05-03 as designed. cargo test deferred to the final gate (binary-only crate, blocked by the same main.rs error).
+**Stopped at:** Completed 05-02-PLAN.md
 
 ### Next Session Goals
 
-1. Execute Plan 05-02: terminal UI ClaudePlayedChord indicator (PLAY-04)
-2. Execute Plan 05-03: conversation tool loop + main.rs wiring (gate, oneshot, setup_midi_output, spawn_blocking playback) — closes the main.rs build error
+1. Execute Plan 05-03: conversation tool loop + main.rs wiring (gate, oneshot, setup_midi_output, spawn_blocking playback, emit ClaudePlayedChord) — closes the main.rs build error
+2. Run the final whole-crate `cargo build` + `cargo test` gate (26 chord tests green)
 3. Complete v2.0 milestone
 
 ---

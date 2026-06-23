@@ -154,11 +154,11 @@ Plans:
 4. MIDI feedback loop is prevented — Claude's playback does not trigger a new conversation turn
 5. Text streaming continues without stalling during chord playback (non-blocking)
 
-**Plans:** 1/3 plans executed
+**Plans:** 2/3 plans executed
 
 Plans:
 - [x] 05-01-PLAN.md — MIDI output setup, feedback gate, and collector wiring (midi.rs, midi_monitor.rs)
-- [ ] 05-02-PLAN.md — ClaudePlayedChord event and terminal UI indicator (events.rs, terminal_ui.rs)
+- [x] 05-02-PLAN.md — ClaudePlayedChord event and terminal UI indicator (events.rs, terminal_ui.rs)
 - [ ] 05-03-PLAN.md — play_chord tool definition, streaming tool loop, gated non-blocking playback, and main.rs wiring (conversation.rs, main.rs)
 
 **Status:** Not started

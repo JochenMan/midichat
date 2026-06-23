@@ -28,7 +28,7 @@
 - [ ] **PLAY-01**: Claude can play chords on the user's keyboard via tool use (play_chord tool)
 - [ ] **PLAY-02**: MIDI feedback loop prevention — app ignores its own output so Claude's playback doesn't trigger a new conversation turn
 - [ ] **PLAY-03**: MIDI playback is non-blocking — text streaming continues without stalling during chord playback
-- [ ] **PLAY-04**: Terminal UI shows visual indicator when Claude plays a chord (e.g., "Claude played: Dm7")
+- [x] **PLAY-04**: Terminal UI shows visual indicator when Claude plays a chord (e.g., "Claude played: Dm7")
 
 ## v3+ Requirements (Deferred)
 
@@ -87,7 +87,7 @@
 | PLAY-01 | Phase 5 | In Progress (primitive: setup_midi_output in 05-01; wiring in 05-03) |
 | PLAY-02 | Phase 5 | In Progress (primitive: gate + clear_collector in 05-01; driven in 05-03) |
 | PLAY-03 | Phase 5 | In Progress (blocking engine unchanged in 05-01; spawn_blocking in 05-03) |
-| PLAY-04 | Phase 5 | Pending |
+| PLAY-04 | Phase 5 | Complete |
 
 **Coverage:**
 - v1 requirements: 7 total (7 complete)
