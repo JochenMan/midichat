@@ -1,31 +1,46 @@
 use anyhow::Result;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::events::SystemEvent;
-use crate::midi::{setup_midi_collector, fetch_musical_events, collapse_between_rests, SharedCollector};
+use crate::midi::{self, setup_midi_collector, fetch_musical_events, collapse_between_rests};
 use crate::types::{MusicalEvent, ActiveNotes};
 
 /// MIDI Monitor actor - continuously receives MIDI input and detects pause after playing.
 ///
 /// This actor:
-/// 1. Sets up MIDI input connection via existing midi::setup_midi_collector()
-/// 2. Polls the collector every 100ms for new events
-/// 3. Detects 1500ms pause after all notes released
-/// 4. Emits UserFinishedPlaying with collapsed musical events when pause detected
-/// 5. Shuts down gracefully on CancellationToken signal
+/// 1. Sets up MIDI input connection via existing midi::setup_midi_collector(gate)
+/// 2. Shares the collector handle with the caller via `collector_out` so the
+///    conversation manager (Plan 03) can call `clear_collector` to flush echo
+/// 3. Polls the collector every 100ms for new events
+/// 4. Detects 1500ms pause after all notes released
+/// 5. Emits UserFinishedPlaying with collapsed musical events when pause detected
+/// 6. Shuts down gracefully on CancellationToken signal
+///
+/// The `gate` only affects the input callback (in midi.rs): while it is set,
+/// incoming messages are dropped. When the gate is clear, behavior is identical
+/// to before this change.
 pub async fn run(
     event_tx: mpsc::Sender<SystemEvent>,
     shutdown: CancellationToken,
+    gate: midi::PlaybackGate,
+    collector_out: oneshot::Sender<midi::SharedCollector>,
 ) -> Result<()> {
-    // Setup MIDI connection in blocking context (midir is blocking I/O)
-    let setup_result = tokio::task::spawn_blocking(|| {
-        setup_midi_collector()
+    // Setup MIDI connection in blocking context (midir is blocking I/O).
+    // Move the gate in so the collector callback is gated for feedback prevention.
+    let setup_result = tokio::task::spawn_blocking(move || {
+        setup_midi_collector(gate)
     }).await?;
 
     let (collector, _conn_in) = setup_result;
+
+    // Share the collector handle so the conversation manager (Plan 03) can hold
+    // the SAME SharedCollector and clear buffered echo after Claude playback.
+    let _ = collector_out.send(Arc::clone(&collector));
 
     // CRITICAL: _conn_in must stay alive for entire actor lifetime.
     // If dropped, MIDI callbacks stop immediately (research pitfall #4).
