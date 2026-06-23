@@ -6,7 +6,10 @@ mod actors;
 mod chord;
 
 use anyhow::Result;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use events::SystemEvent;
@@ -33,6 +36,31 @@ async fn main() -> Result<()> {
     // 4. Load config early to extract Claude configuration
     let config = load_config();
 
+    // 4a. Shared "Claude is playing" feedback gate (PLAY-02). While set, the MIDI
+    // input callback drops messages so Claude's playback echo does not feed back.
+    let claude_is_playing: midi::PlaybackGate = Arc::new(AtomicBool::new(false));
+
+    // 4b. Create the MIDI output connection in a blocking context (midir is blocking).
+    // Returns None when no output port is configured/found -> play_chord tool is
+    // simply not offered and the app runs input-only (no panic; PLAY-01, T-05-02).
+    let output_conn = tokio::task::spawn_blocking(|| midi::setup_midi_output()).await?;
+    let output: Option<Arc<Mutex<midir::MidiOutputConnection>>> =
+        output_conn.map(|c| Arc::new(Mutex::new(c)));
+
+    if output.is_some() {
+        ui_tx.send(SystemEvent::Info {
+            message: "MIDI output connected - Claude can play chords (play_chord enabled).".to_string(),
+        }).await?;
+    } else {
+        ui_tx.send(SystemEvent::Info {
+            message: "No MIDI output port - running input-only (play_chord disabled).".to_string(),
+        }).await?;
+    }
+
+    // 4c. Oneshot to receive the shared collector handle back from the MIDI monitor,
+    // so the conversation manager can flush echoed events after playback (PLAY-02).
+    let (collector_tx, collector_rx) = oneshot::channel::<midi::SharedCollector>();
+
     // 5. Send startup info messages directly to UI channel
     ui_tx.send(SystemEvent::Info {
         message: "MidiChat starting...".to_string(),
@@ -56,7 +84,19 @@ async fn main() -> Result<()> {
         message: "Press 'q' to quit.".to_string(),
     }).await?;
 
-    // 6. Spawn conversation actor (or forwarder if no Claude config)
+    // 6. Spawn MIDI monitor actor first so it can hand back the shared collector
+    // handle via the oneshot before the conversation manager is started.
+    let midi_event_tx = event_tx.clone();
+    let midi_shutdown = shutdown_token.clone();
+    let monitor_gate = Arc::clone(&claude_is_playing);
+    let midi_handle = tokio::spawn(async move {
+        actors::midi_monitor::run(midi_event_tx, midi_shutdown, monitor_gate, collector_tx).await
+    });
+
+    // 6a. Obtain the shared collector handle from the monitor (None if it failed to send).
+    let shared_collector = collector_rx.await.ok();
+
+    // 7. Spawn conversation actor (or forwarder if no Claude config)
     let conv_shutdown = shutdown_token.clone();
     let conv_ui_tx = ui_tx.clone();
     let conv_handle = if let Some(ref cfg) = config {
@@ -67,8 +107,19 @@ async fn main() -> Result<()> {
             }).await?;
 
             let claude_cfg = claude_config.clone();
+            let conv_gate = Arc::clone(&claude_is_playing);
+            let conv_output = output.clone();
+            let conv_collector = shared_collector.clone();
             Some(tokio::spawn(async move {
-                actors::conversation::run(event_rx, conv_ui_tx, conv_shutdown, claude_cfg).await
+                actors::conversation::run(
+                    event_rx,
+                    conv_ui_tx,
+                    conv_shutdown,
+                    claude_cfg,
+                    conv_output,
+                    conv_gate,
+                    conv_collector,
+                ).await
             }))
         } else {
             // No Claude config - spawn simple forwarder
@@ -86,13 +137,6 @@ async fn main() -> Result<()> {
             forward_events(event_rx, conv_ui_tx, conv_shutdown).await
         }))
     };
-
-    // 7. Spawn MIDI monitor actor
-    let midi_event_tx = event_tx.clone();
-    let midi_shutdown = shutdown_token.clone();
-    let midi_handle = tokio::spawn(async move {
-        actors::midi_monitor::run(midi_event_tx, midi_shutdown).await
-    });
 
     // 8. Spawn terminal UI actor (receives from ui_rx)
     let ui_shutdown = shutdown_token.clone();
