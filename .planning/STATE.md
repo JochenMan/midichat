@@ -1,3 +1,18 @@
+---
+gsd_state_version: 1.0
+milestone: v2.0
+milestone_name: AI Playback & Chord Recognition
+status: executing
+stopped_at: Completed 05-01-PLAN.md
+last_updated: "2026-06-23T12:41:25.703Z"
+progress:
+  total_phases: 2
+  completed_phases: 1
+  total_plans: 5
+  completed_plans: 3
+  percent: 60
+---
+
 # Project State: MidiChat
 
 **Last Updated:** 2026-02-26
@@ -6,29 +21,36 @@
 
 **Core Value:** Seamless, always-listening MIDI conversation with an AI — play something on your keyboard and get instant feedback and demonstrations without any manual triggering.
 
-**Current Focus:** Phase 5 - MIDI Output & Tool Use (v2.0 AI Playback & Chord Recognition)
+**Current Focus:** Phase 05 — MIDI Output & Tool Use Integration
 
 ## Current Position
 
-**Phase:** 4 of 5 (Chord Recognition) — COMPLETE
-**Plan:** 2 of 2 in current phase (04-02 complete)
-**Status:** Milestone complete
-**Progress:** [█████████░] 91%
+**Phase:** 05 of 05 (MIDI Output & Tool Use Integration) — EXECUTING
+**Plan:** 1 of 3 in current phase (05-01 complete)
+**Status:** Executing Phase 05 — 2 plans remaining (05-02, 05-03)
+**Progress:** [██████░░░░] 60%
 
 ### Active Requirements
+
 - CHORD-01: SATISFIED — Terminal displays recognized chord names (C major, Dm7, C4)
 - CHORD-02: SATISFIED — Single notes, intervals, all 12 chord qualities handled by recognize_notes()
 - CHORD-03: SATISFIED — Claude receives "C major [60, 64, 67] (500ms)" instead of raw JSON MIDI
+- PLAY-01: PRIMITIVE READY — setup_midi_output() exists (non-panicking); full wiring in Plan 05-03
+- PLAY-02: PRIMITIVE READY — PlaybackGate + gated callback + clear_collector exist; driven by Plan 05-03
+- PLAY-03: SCOPE — blocking playback left as-is; Plan 05-03 wraps in spawn_blocking
+- PLAY-04: PENDING — UI indicator in Plan 05-02
 
 ## Performance Metrics
 
 **Previous Milestone:** v1.0 — Always-Listening Conversation Loop (COMPLETE)
+
 - Total phases: 3
 - Total plans: 5
 - All 7 LOOP requirements satisfied
 - Shipped: 2026-02-12
 
 **Current Milestone:** v2.0 — AI Playback & Chord Recognition
+
 - Total phases: 2 (Phases 4-5)
 - Requirements: 7 total (CHORD-01 to CHORD-03, PLAY-01 to PLAY-04)
 - Progress: 3/7 requirements complete (CHORD-01, CHORD-02, CHORD-03 done; PLAY-01 to PLAY-04 pending)
@@ -40,6 +62,12 @@
 |------|------|----------|-------|-------|
 | 04-01 | Chord Recognition Core Algorithm | 11 min | 2 (TDD) | 4 |
 | 04-02 | Chord Recognition Integration | 1 min | 2 | 2 |
+
+**Phase 5 Plans Completed:**
+
+| Plan | Name | Duration | Tasks | Files |
+|------|------|----------|-------|-------|
+| 05-01 | MIDI Output & Feedback-Loop Primitives | 6 min | 2 | 2 |
 
 ## Accumulated Context
 
@@ -59,8 +87,12 @@
 | 2026-02-26 | nix-native cargo (1.92.0) for builds | rustup 1.93.1 wrapper failed with Nix fingerprint issue; native package works | Build process for Phase 4+ |
 | 2026-02-26 | Include chord name + MIDI in Claude messages | Name for quick understanding, raw MIDI for precise analysis | Claude conversation context |
 | 2026-02-26 | Remove MIDI reference table from system prompt | Chord names now provided automatically per message, mapping redundant | System prompt clean-up |
+| 2026-06-23 | Playback gate as (SharedCollector, PlaybackGate) callback tuple | Drop Claude's own echo at the midir callback via Ordering::Relaxed load, no new struct | Feedback-loop prevention (PLAY-02) |
+| 2026-06-23 | Share SharedCollector out of midi_monitor via tokio oneshot | main.rs (Plan 03) hands the same handle to the conversation manager for clear_collector | Collector ownership for echo flush |
+| 2026-06-23 | Non-panicking setup_midi_output returning Option | Missing/unconfigured output port disables playback tool gracefully instead of crashing | PLAY-01, threat T-05-02 |
 
 ### Architecture Notes
+
 - Actor model: MIDI Monitor, Conversation Manager, Terminal UI, Main Orchestrator
 - Message passing via bounded mpsc channels (capacity 32)
 - Dual-channel: MIDI → [primary] → Conversation Manager → [ui] → Terminal UI
@@ -76,11 +108,13 @@
 ### Watch For
 
 **Phase 4 (Chord Recognition) — RESOLVED:**
+
 - Inversion detection: correct, handled by try-each-root algorithm
 - Enharmonic spelling: sharp-first via music-note crate (C#, not Db)
 - Single note vs interval vs chord: all handled by recognize_notes() branch logic
 
 **Phase 5 (MIDI Output & Tool Use):**
+
 - MIDI feedback loop prevention is CRITICAL (separate ports or source tracking flag)
 - Tool use stream event handling complex (ContentBlockStart/Delta/Stop)
 - Blocking MIDI I/O must not stall streaming (spawn_blocking required)
@@ -90,14 +124,15 @@
 
 ### Last Session Summary
 
-**Date:** 2026-02-26
-**Activities:** Executed Phase 4 Plan 02 — integrated recognize_notes() into terminal UI and Claude conversation context. Terminal now shows chord names. Claude receives "C major [60, 64, 67] (500ms)" format. System prompt updated.
-**Outcome:** Phase 4 (Chord Recognition) complete. All 3 CHORD requirements satisfied. 26 tests passing.
-**Stopped at:** Completed 04-02-PLAN.md
+**Date:** 2026-06-23
+**Activities:** Executed Phase 5 Plan 01 — added midi::setup_midi_output() (non-panicking, returns Option), PlaybackGate (Arc<AtomicBool>) type, gated collect_midi_callback that drops echo while Claude plays, clear_collector flush helper. Threaded the gate through midi_monitor::run and shared the SharedCollector via a tokio oneshot for Plan 03 wiring.
+**Outcome:** Plan 05-01 complete. PLAY-01/02/03 primitives in place. midi.rs + midi_monitor.rs free of compiler errors; the single remaining build error is localized to main.rs (old midi_monitor::run signature) and is resolved by Plan 05-03 as designed.
+**Stopped at:** Completed 05-01-PLAN.md
 
 ### Next Session Goals
-1. Plan Phase 5: MIDI Output & Tool Use Integration (PLAY-01 to PLAY-04)
-2. Implement Claude tool use for MIDI playback
+
+1. Execute Plan 05-02: terminal UI ClaudePlayedChord indicator (PLAY-04)
+2. Execute Plan 05-03: conversation tool loop + main.rs wiring (gate, oneshot, setup_midi_output, spawn_blocking playback) — closes the main.rs build error
 3. Complete v2.0 milestone
 
 ---

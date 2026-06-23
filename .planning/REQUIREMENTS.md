@@ -84,9 +84,9 @@
 | CHORD-01 | Phase 4 | Pending |
 | CHORD-02 | Phase 4 | Pending |
 | CHORD-03 | Phase 4 | Pending |
-| PLAY-01 | Phase 5 | Pending |
-| PLAY-02 | Phase 5 | Pending |
-| PLAY-03 | Phase 5 | Pending |
+| PLAY-01 | Phase 5 | In Progress (primitive: setup_midi_output in 05-01; wiring in 05-03) |
+| PLAY-02 | Phase 5 | In Progress (primitive: gate + clear_collector in 05-01; driven in 05-03) |
+| PLAY-03 | Phase 5 | In Progress (blocking engine unchanged in 05-01; spawn_blocking in 05-03) |
 | PLAY-04 | Phase 5 | Pending |
 
 **Coverage:**
