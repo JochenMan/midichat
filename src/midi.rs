@@ -4,6 +4,7 @@ use midir::{MidiOutput, MidiOutputConnection, MidiInput, MidiInputConnection, Ig
 use std::time::{Duration, Instant};
 use std::thread;
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) struct MidiCollector {
     pub messages: Vec<(Instant, Vec<u8>)>,
@@ -11,12 +12,27 @@ pub(crate) struct MidiCollector {
 
 pub(crate) type SharedCollector = Arc<Mutex<MidiCollector>>;
 
-pub(crate) fn collect_midi_callback(_stamp: u64, message: &[u8], state: &mut SharedCollector) {
-    let mut guard = state.lock().unwrap();
+/// Shared "Claude is playing" gate. While set to `true`, the MIDI input
+/// callback drops incoming messages so Claude's own playback echo does not
+/// feed back into the conversation loop (PLAY-02).
+pub type PlaybackGate = Arc<AtomicBool>;
+
+pub(crate) fn collect_midi_callback(
+    _stamp: u64,
+    message: &[u8],
+    state: &mut (SharedCollector, PlaybackGate),
+) {
+    // Feedback-loop prevention: drop everything while Claude is playing.
+    if state.1.load(Ordering::Relaxed) {
+        return;
+    }
+    let mut guard = state.0.lock().unwrap();
     guard.messages.push((Instant::now(), message.to_vec()));
 }
 
-pub fn setup_midi_collector() -> (Arc<Mutex<MidiCollector>>, MidiInputConnection<Arc<Mutex<MidiCollector>>>) {
+pub fn setup_midi_collector(
+    gate: PlaybackGate,
+) -> (SharedCollector, MidiInputConnection<(SharedCollector, PlaybackGate)>) {
     let mut midi_in = MidiInput::new("voice-chat-for-harmony").unwrap();
     midi_in.ignore(Ignore::None);
 
@@ -29,9 +45,16 @@ pub fn setup_midi_collector() -> (Arc<Mutex<MidiCollector>>, MidiInputConnection
         in_port,
         "voice-chat-for-harmony",
         collect_midi_callback,
-        Arc::clone(&collector),
+        (Arc::clone(&collector), Arc::clone(&gate)),
     ).unwrap();
     (collector, conn_in)
+}
+
+/// Discard any buffered MIDI messages. Used after Claude playback to flush any
+/// echoed events that slipped through before the gate was set (PLAY-02).
+pub fn clear_collector(collector: &SharedCollector) {
+    let mut guard = collector.lock().unwrap();
+    guard.messages.clear();
 }
 
 pub fn fetch_musical_events(
@@ -206,6 +229,75 @@ pub fn play_simultaneous_notes_for_duration(conn_out: &mut MidiOutputConnection,
 
 pub fn rest_for_duration(duration_ms: u64) {
     thread::sleep(Duration::from_millis(duration_ms));
+}
+
+/// Establish a MIDI output connection at startup, mirroring
+/// `setup_midi_collector` but for output. Returns `None` (after logging) when
+/// no output port is configured/found or the connection fails, so a missing
+/// output port disables the playback tool gracefully instead of panicking
+/// (PLAY-01, threat T-05-02).
+pub fn setup_midi_output() -> Option<MidiOutputConnection> {
+    let midi_out = match MidiOutput::new("voice-chat-for-harmony") {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("Could not create MIDI output: {}", e);
+            return None;
+        }
+    };
+
+    let config = load_config();
+    let desired = config.as_ref().map(|c| c.midi.output_port.as_str());
+
+    let ports = midi_out.ports();
+    let index = try_resolve_midi_port(
+        &ports,
+        |p| midi_out.port_name(p).unwrap(),
+        desired,
+        "output",
+    )?;
+
+    match midi_out.connect(&ports[index], "voice-chat-for-harmony") {
+        Ok(conn) => Some(conn),
+        Err(e) => {
+            eprintln!("Could not connect to MIDI output port: {}", e);
+            None
+        }
+    }
+}
+
+/// Non-panicking variant of `resolve_midi_port`. Returns `None` (after listing
+/// available ports) when no port is configured or no name matches, instead of
+/// panicking. Used for output resolution where a missing port should disable
+/// the playback tool rather than crash the app.
+fn try_resolve_midi_port<T>(
+    ports: &[T],
+    name_fn: impl Fn(&T) -> String,
+    desired_name: Option<&str>,
+    kind: &str,
+) -> Option<usize> {
+    let name = match desired_name {
+        Some(name) => name,
+        None => {
+            eprintln!("No MIDI {} port configured in config.toml", kind);
+            return None;
+        }
+    };
+
+    if let Some((index, _)) = ports
+        .iter()
+        .enumerate()
+        .find(|(_, p)| name_fn(p).trim() == name.trim())
+    {
+        eprintln!("Using configured MIDI {} port: {}", kind, name);
+        return Some(index);
+    }
+
+    eprintln!("Available MIDI {} ports:", kind);
+    for (i, p) in ports.iter().enumerate() {
+        eprintln!("  {}: {}", i, name_fn(p));
+    }
+    eprintln!("Configured MIDI {} port '{}' not found", kind, name);
+    None
 }
 
 pub fn get_midi_output_port(midi_out: &MidiOutput) -> usize {
