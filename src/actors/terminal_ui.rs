@@ -115,6 +115,17 @@ impl TerminalState {
                     }
                 }
             }
+            SystemEvent::ClaudePlayedChord { name, notes } => {
+                // PLAY-04 indicator: name is already computed by the emitter via
+                // recognize_notes, so render it directly (do NOT re-call recognize_notes).
+                self.append_line(
+                    format!("♪ Claude played: {} {:?}", name, notes),
+                    Style::default().fg(Color::Magenta),
+                );
+                // Reset so a subsequent Claude text stream starts a fresh "Claude: " line
+                // rather than appending onto this indicator.
+                self.in_claude_response = false;
+            }
             SystemEvent::ClaudeResponseComplete => {
                 // Finalize streaming - add blank line separator for visual breathing room
                 self.append_line("".to_string(), Style::default());
