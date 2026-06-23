@@ -25,9 +25,9 @@
 
 ### AI MIDI Playback
 
-- [ ] **PLAY-01**: Claude can play chords on the user's keyboard via tool use (play_chord tool)
-- [ ] **PLAY-02**: MIDI feedback loop prevention — app ignores its own output so Claude's playback doesn't trigger a new conversation turn
-- [ ] **PLAY-03**: MIDI playback is non-blocking — text streaming continues without stalling during chord playback
+- [x] **PLAY-01**: Claude can play chords on the user's keyboard via tool use (play_chord tool)
+- [x] **PLAY-02**: MIDI feedback loop prevention — app ignores its own output so Claude's playback doesn't trigger a new conversation turn
+- [x] **PLAY-03**: MIDI playback is non-blocking — text streaming continues without stalling during chord playback
 - [x] **PLAY-04**: Terminal UI shows visual indicator when Claude plays a chord (e.g., "Claude played: Dm7")
 
 ## v3+ Requirements (Deferred)
