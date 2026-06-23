@@ -21,6 +21,9 @@ pub enum SystemEvent {
     /// Error from Claude API
     ClaudeError { error: String },
 
+    /// Claude played a chord on the user's MIDI keyboard (visual indicator, PLAY-04)
+    ClaudePlayedChord { name: String, notes: Vec<u8> },
+
     // === System Events ===
     /// Request graceful shutdown
     Shutdown,
