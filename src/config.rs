@@ -5,6 +5,18 @@ use std::fs;
 pub struct Config {
     pub midi: MidiConfig,
     pub claude: Option<ClaudeConfig>,
+    pub voice: Option<VoiceConfig>,
+}
+
+/// Microphone / sung-pitch input (Flow Mode voice slice). Absent or `enabled = false`
+/// leaves the app keyboard-only.
+#[derive(Clone, Debug, Deserialize)]
+pub struct VoiceConfig {
+    pub enabled: bool,
+    /// Substring match against an input device name; omit to use the system default.
+    pub input_device: Option<String>,
+    /// Show a live "♪ hearing <note>" readout to calibrate detection (default true).
+    pub debug: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]

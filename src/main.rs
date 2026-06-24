@@ -138,6 +138,26 @@ async fn main() -> Result<()> {
         }))
     };
 
+    // 7.5. Spawn voice monitor (Flow Mode voice slice) when enabled in config.
+    // It turns singing into the same UserFinishedPlaying note stream as the keyboard,
+    // and shares the playback gate so the mic doesn't hear Claude's playback.
+    let voice_handle = match config.as_ref().and_then(|c| c.voice.as_ref()) {
+        Some(vc) if vc.enabled => {
+            ui_tx.send(SystemEvent::Info {
+                message: "Voice input enabled - starting microphone...".to_string(),
+            }).await?;
+            let voice_tx = event_tx.clone();
+            let voice_shutdown = shutdown_token.clone();
+            let voice_gate = Arc::clone(&claude_is_playing);
+            let device = vc.input_device.clone();
+            let debug = vc.debug.unwrap_or(true);
+            Some(tokio::spawn(async move {
+                actors::voice_monitor::run(voice_tx, voice_shutdown, voice_gate, device, debug).await
+            }))
+        }
+        _ => None,
+    };
+
     // 8. Spawn terminal UI actor (receives from ui_rx)
     let ui_shutdown = shutdown_token.clone();
     let ui_handle = tokio::spawn(async move {
@@ -172,6 +192,15 @@ async fn main() -> Result<()> {
         Ok(Ok(())) => {},
         Ok(Err(e)) => eprintln!("UI actor error: {}", e),
         Err(e) => eprintln!("UI actor panicked: {}", e),
+    }
+
+    // 14. Wait for the voice monitor (if any) to stop its audio thread.
+    if let Some(handle) = voice_handle {
+        match handle.await {
+            Ok(Ok(())) => {},
+            Ok(Err(e)) => eprintln!("Voice monitor error: {}", e),
+            Err(e) => eprintln!("Voice monitor panicked: {}", e),
+        }
     }
 
     Ok(())
