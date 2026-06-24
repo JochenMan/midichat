@@ -1,11 +1,21 @@
 ---
 name: flow-mode-slice-1
 title: "Flow Mode — Slice 1: Trade Fours"
-status: draft
+status: built (pending hardware verification)
 captured: 2026-06-23
 revised: 2026-06-24
+built: 2026-06-24
 relates_to: .planning/NORTH-STAR.md
 supersedes_design: "Drop-In (continuous backing loop + real-time lock-in) — replaced by led call-and-response"
+---
+
+> **Built 2026-06-24** (commit `7e6aff1`). Implemented in `src/actors/conversation.rs`
+> (bandmate prompt, kickoff turn, idle-pivot loop, `play_melody` tool) and
+> `src/actors/midi_monitor.rs` (`PAUSE_MS = 600`). Reuses the Phase 5 tool-use loop.
+> Builds clean; 26 tests pass. **Still needs hardware verification** at the keyboard —
+> audible playback, the call-and-response feel, fast turns, and that idle-pivot/kickoff
+> behave well live. Sound routes via MIDI through Jochen's keyboard (its own synth).
+> Voice (sing-it-back) is the next slice.
 ---
 
 # Flow Mode — Slice 1: "Trade Fours"
