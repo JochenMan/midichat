@@ -1,29 +1,24 @@
 use anyhow::Result;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use futures::StreamExt;
-use serde_json::json;
-
-use claudius::{
-    Anthropic, ContentBlock, ContentBlockDelta, KnownModel, MessageCreateParams, MessageParam,
-    MessageParamContent, MessageRole, MessageStreamEvent, Model, StopReason, TextBlock, ToolParam,
-    ToolResultBlock, ToolUnionParam, ToolUseBlock,
-};
+use serde_json::{json, Value};
 
 use crate::chord::recognize_notes;
+use crate::config::LlmConfig;
 use crate::events::SystemEvent;
-use crate::config::ClaudeConfig;
+use crate::llm::{LlmClient, ToolCallAccum, DEFAULT_BASE_URL, DEFAULT_MODEL};
 use crate::midi::{self, PlaybackGate, SharedCollector};
 use crate::types::MusicalEvent;
 
-/// Default chord hold time (ms) when Claude omits `duration_ms`.
+/// Default chord hold time (ms) when the model omits `duration_ms`.
 const DEFAULT_DURATION_MS: u64 = 1200;
 
-/// Default per-note hold time (ms) for `play_melody` when Claude omits `note_ms`.
+/// Default per-note hold time (ms) for `play_melody` when the model omits `note_ms`.
 const DEFAULT_NOTE_MS: u64 = 300;
 
 /// Guard delay (ms) after playback to let trailing echoed note-offs arrive before
@@ -37,122 +32,90 @@ const IDLE_PIVOT_SECS: u64 = 6;
 /// nobody is at the keyboard. Reset whenever the player actually plays.
 const MAX_CONSECUTIVE_PIVOTS: u32 = 2;
 
-/// Conversation Manager actor - orchestrates Claude API calls and maintains conversation history.
+/// Conversation Manager actor — drives a provider-agnostic (OpenAI-compatible) LLM in a
+/// fast call-and-response, with a tool-use loop so the model can play via MIDI.
 ///
 /// This actor:
-/// 1. Receives ALL system events from the main event channel
-/// 2. Forwards EVERY event to the terminal UI (event forwarding pattern)
-/// 3. On UserFinishedPlaying events, triggers Claude API streaming call
-/// 4. Maintains conversation history as Vec<MessageParam> across exchanges
-/// 5. Emits ClaudeStreamDelta events for real-time response display
-/// 6. Drives the tool-use loop so Claude can call `play_chord` to demonstrate
-/// 7. Handles errors gracefully by emitting ClaudeError without crashing
+/// 1. Forwards EVERY inbound event to the terminal UI (event forwarding pattern)
+/// 2. Leads (Trade Fours): plays first on start, and pivots when the player goes quiet
+/// 3. On UserFinishedPlaying (played OR sung), runs a streaming turn
+/// 4. Maintains conversation history as OpenAI role messages (Vec<Value>)
+/// 5. Emits ClaudeStreamDelta for real-time text, runs the tool loop for play_chord/play_melody
+/// 6. Handles errors gracefully by emitting ClaudeError without crashing
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     mut event_rx: mpsc::Receiver<SystemEvent>,
     event_tx: mpsc::Sender<SystemEvent>,
     shutdown: CancellationToken,
-    claude_config: ClaudeConfig,
+    llm_config: LlmConfig,
     output: Option<Arc<Mutex<midir::MidiOutputConnection>>>,
     claude_is_playing: PlaybackGate,
     collector: Option<SharedCollector>,
 ) -> Result<()> {
-    // Initialize Claude API client
-    let client = match Anthropic::new(Some(claude_config.api_key.clone())) {
-        Ok(client) => client,
-        Err(e) => {
-            event_tx.send(SystemEvent::ClaudeError {
-                error: format!("Failed to initialize Claude client: {}", e),
-            }).await?;
-            return Err(e.into());
-        }
-    };
+    // Build the LLM client (OpenAI-compatible; default endpoint = OpenRouter).
+    let client = LlmClient::new(
+        llm_config.api_key.clone(),
+        llm_config.base_url.clone().unwrap_or_else(|| DEFAULT_BASE_URL.to_string()),
+        llm_config.model.clone().unwrap_or_else(|| DEFAULT_MODEL.to_string()),
+        llm_config.max_tokens.unwrap_or(1024),
+    );
 
-    // Parse model configuration (default to Sonnet 4.5)
-    let model = if let Some(model_str) = &claude_config.model {
-        parse_model(model_str)
-    } else {
-        Model::Custom("claude-sonnet-4-5-20250929".to_string())
-    };
-
-    // Max tokens configuration (default to 1024)
-    let max_tokens = claude_config.max_tokens.unwrap_or(1024);
-
-    // System prompt - Trade Fours bandmate (leads a fast, playful call-and-response).
     let system_prompt = create_bandmate_prompt();
 
-    // Conversation history - accumulates user/assistant exchanges
-    let mut conversation_history: Vec<MessageParam> = Vec::new();
+    // Conversation history as OpenAI role messages (user / assistant / tool).
+    let mut history: Vec<Value> = Vec::new();
 
-    // Send startup confirmation
     event_tx.send(SystemEvent::Info {
-        message: "Conversation manager started.".to_string(),
+        message: format!("Conversation manager started (model: {}).", client.model),
     }).await?;
 
     // Trade Fours: the AI LEADS — open the session by playing first, before any input.
     let kickoff = "[Session start. You lead: open with a short, catchy musical idea \
         using your tools, then invite me in with a handful of words at most.]".to_string();
     if let Err(e) = run_turn(
-        &client, &mut conversation_history, &system_prompt, max_tokens, &model,
-        kickoff, &event_tx, output.as_ref(), &claude_is_playing, collector.as_ref(),
+        &client, &mut history, &system_prompt, kickoff, &event_tx,
+        output.as_ref(), &claude_is_playing, collector.as_ref(),
     ).await {
         let _ = event_tx.send(SystemEvent::ClaudeError {
-            error: format!("Claude API error: {}", e),
+            error: format!("LLM error: {}", e),
         }).await;
     }
 
     // Idle-initiative timer: if the player goes quiet, the AI takes another turn and
-    // pivots (Trade Fours "keeps initiative"), capped at MAX_CONSECUTIVE_PIVOTS so it
-    // doesn't jam with itself forever when nobody is at the keyboard.
+    // pivots, capped at MAX_CONSECUTIVE_PIVOTS so it doesn't jam alone forever.
     let idle = tokio::time::sleep(Duration::from_secs(IDLE_PIVOT_SECS));
     tokio::pin!(idle);
     let mut consecutive_pivots: u32 = 0;
 
-    // Actor event loop
     loop {
         tokio::select! {
-            // Receive events from main channel
             Some(event) = event_rx.recv() => {
                 // CRITICAL: Forward ALL events to terminal UI
-                // This maintains the display pipeline even when conversation manager
-                // is the primary event consumer (research Pattern 1)
                 if event_tx.send(event.clone()).await.is_err() {
                     break; // Channel closed
                 }
 
-                // Process specific events
                 match event {
                     SystemEvent::UserPlaying => {
                         // Player is actively playing — don't pivot underneath them.
                         idle.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(3600));
                     }
                     SystemEvent::UserFinishedPlaying { events } => {
-                        consecutive_pivots = 0; // real input — reset the runaway guard
+                        consecutive_pivots = 0;
                         let user_content = format_musical_events_as_json(&events);
-                        // Handle Claude API call (don't propagate errors - emit ClaudeError instead)
                         if let Err(e) = run_turn(
-                            &client,
-                            &mut conversation_history,
-                            &system_prompt,
-                            max_tokens,
-                            &model,
-                            user_content,
-                            &event_tx,
-                            output.as_ref(),
-                            &claude_is_playing,
-                            collector.as_ref(),
+                            &client, &mut history, &system_prompt, user_content, &event_tx,
+                            output.as_ref(), &claude_is_playing, collector.as_ref(),
                         ).await {
-                            // Emit error event but continue actor (research pitfall #4)
                             if event_tx.send(SystemEvent::ClaudeError {
-                                error: format!("Claude API error: {}", e),
+                                error: format!("LLM error: {}", e),
                             }).await.is_err() {
-                                break; // Channel closed
+                                break;
                             }
                         }
                         idle.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(IDLE_PIVOT_SECS));
                     }
-                    _ => {
-                        // All other events already forwarded above
-                    }
+                    _ => {}
                 }
             }
 
@@ -163,29 +126,19 @@ pub async fn run(
                     let pivot = "[I've gone quiet. Take the lead — change direction: \
                         play something new with your tools and nudge me in a few words.]".to_string();
                     if let Err(e) = run_turn(
-                        &client,
-                        &mut conversation_history,
-                        &system_prompt,
-                        max_tokens,
-                        &model,
-                        pivot,
-                        &event_tx,
-                        output.as_ref(),
-                        &claude_is_playing,
-                        collector.as_ref(),
+                        &client, &mut history, &system_prompt, pivot, &event_tx,
+                        output.as_ref(), &claude_is_playing, collector.as_ref(),
                     ).await {
                         let _ = event_tx.send(SystemEvent::ClaudeError {
-                            error: format!("Claude API error: {}", e),
+                            error: format!("LLM error: {}", e),
                         }).await;
                     }
                     idle.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(IDLE_PIVOT_SECS));
                 } else {
-                    // Stop pivoting; wait quietly until the player returns.
                     idle.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(3600));
                 }
             }
 
-            // Shutdown signal from orchestrator
             _ = shutdown.cancelled() => {
                 break;
             }
@@ -195,293 +148,226 @@ pub async fn run(
     Ok(())
 }
 
-/// In-flight tool_use block being assembled from streaming deltas, keyed by content-block index.
-struct PendingToolUse {
-    id: String,
-    name: String,
-    json_acc: String,
-}
-
-/// A completed tool_use call extracted from a stream turn.
-struct CompletedToolUse {
-    id: String,
-    name: String,
-    /// Parsed input, or None if the accumulated JSON failed to parse (e.g. MaxTokens cutoff).
-    input: Option<serde_json::Value>,
-}
-
-/// Build the `play_chord` custom tool definition (hand-written JSON Schema; no schemars).
-fn build_play_chord_tool() -> ToolUnionParam {
-    let schema = json!({
-        "type": "object",
-        "properties": {
-            "notes": {
-                "type": "array",
-                "items": { "type": "integer", "minimum": 0, "maximum": 127 },
-                "description": "MIDI note numbers to play simultaneously as a chord"
-            },
-            "duration_ms": {
-                "type": "integer",
-                "description": "How long to hold the chord in ms (default 1200)"
-            }
-        },
-        "required": ["notes"]
-    });
-
-    ToolUnionParam::CustomTool(
-        ToolParam::new("play_chord".to_string(), schema)
-            .with_description(
-                "Play notes together as a chord on the player's MIDI keyboard.".to_string(),
-            ),
-    )
-}
-
-/// Build the `play_melody` custom tool — notes played one after another (a riff/phrase).
-fn build_play_melody_tool() -> ToolUnionParam {
-    let schema = json!({
-        "type": "object",
-        "properties": {
-            "notes": {
-                "type": "array",
-                "items": { "type": "integer", "minimum": 0, "maximum": 127 },
-                "description": "MIDI note numbers to play one after another as a phrase/riff"
-            },
-            "note_ms": {
-                "type": "integer",
-                "description": "How long to hold each note in ms (default 300)"
-            }
-        },
-        "required": ["notes"]
-    });
-
-    ToolUnionParam::CustomTool(
-        ToolParam::new("play_melody".to_string(), schema)
-            .with_description(
-                "Play notes one after another (a riff, phrase, or single notes) on the player's keyboard."
-                    .to_string(),
-            ),
-    )
-}
-
-/// Handle UserFinishedPlaying event by running the streaming tool-use loop.
-///
-/// Flow:
-/// 1. Format musical events as a user message, push to history
-/// 2. LOOP: stream a turn (offering play_chord when a MIDI output exists),
-///    accumulate text + any tool_use blocks
-/// 3. If the turn stopped for ToolUse: append the assistant turn (text + tool_use blocks),
-///    execute each play_chord (gated, non-blocking), append the tool_result turn, and re-stream
-/// 4. Otherwise: emit ClaudeResponseComplete, push the final assistant text, and finish
-/// Run one streaming turn: push `user_content` to history, stream Claude, drive the
-/// tool-use loop (play_chord / play_melody), and emit deltas + a completion event.
-/// `user_content` is the turn's user-role message — recognized playing, a kickoff, or
-/// an idle-pivot prompt.
+/// Run one streaming turn: push `user_content` to history, stream the model, drive the
+/// OpenAI tool-call loop (play_chord / play_melody), and emit text deltas + completion.
 #[allow(clippy::too_many_arguments)]
 async fn run_turn(
-    client: &Anthropic,
-    history: &mut Vec<MessageParam>,
+    client: &LlmClient,
+    history: &mut Vec<Value>,
     system_prompt: &str,
-    max_tokens: u32,
-    model: &Model,
     user_content: String,
     event_tx: &mpsc::Sender<SystemEvent>,
     output: Option<&Arc<Mutex<midir::MidiOutputConnection>>>,
     claude_is_playing: &PlaybackGate,
     collector: Option<&SharedCollector>,
 ) -> Result<()> {
-    // Add the turn's user message to conversation history
-    history.push(MessageParam {
-        role: MessageRole::User,
-        content: MessageParamContent::String(user_content),
-    });
+    history.push(json!({ "role": "user", "content": user_content }));
 
-    // Multi-turn tool loop: re-stream after each tool_use until a non-ToolUse stop reason.
+    // Offer the tools only when a MIDI output exists.
+    let tools: Vec<Value> = if output.is_some() {
+        vec![build_play_chord_tool(), build_play_melody_tool()]
+    } else {
+        Vec::new()
+    };
+
+    // Multi-turn tool loop: re-stream after each batch of tool calls until the model
+    // finishes with plain text (no tool calls).
     loop {
-        // Build streaming request; only offer the tool when a MIDI output exists.
-        let mut params = MessageCreateParams::new_streaming(
-            max_tokens,
-            history.clone(),
-            model.clone(),
-        ).with_system_string(system_prompt.to_string());
-        if output.is_some() {
-            params = params.with_tools(vec![build_play_chord_tool(), build_play_melody_tool()]);
-        }
+        let resp = client.stream(system_prompt, history, &tools).await?;
+        let mut stream = resp.bytes_stream();
 
-        // Per-stream state.
-        let mut accumulated_text = String::new();
-        let mut pending: HashMap<usize, PendingToolUse> = HashMap::new();
-        let mut completed: Vec<CompletedToolUse> = Vec::new();
-        let mut stop_reason: Option<StopReason> = None;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut text = String::new();
+        let mut tool_calls: BTreeMap<u64, ToolCallAccum> = BTreeMap::new();
+        let mut done = false;
 
-        // Call Claude streaming API. Pin the stream (it doesn't implement Unpin).
-        let stream = client.stream(params).await?;
-        tokio::pin!(stream);
-        while let Some(result) = stream.next().await {
-            match result? {
-                MessageStreamEvent::ContentBlockStart(start) => {
-                    if let ContentBlock::ToolUse(ToolUseBlock { id, name, .. }) =
-                        start.content_block
-                    {
-                        pending.insert(
-                            start.index,
-                            PendingToolUse { id, name, json_acc: String::new() },
-                        );
+        while let Some(chunk) = stream.next().await {
+            buf.extend_from_slice(&chunk?);
+
+            // Process complete SSE events (separated by a blank line).
+            while let Some(pos) = find_subslice(&buf, b"\n\n") {
+                let event_bytes: Vec<u8> = buf.drain(..pos + 2).collect();
+                let event = String::from_utf8_lossy(&event_bytes[..event_bytes.len() - 2]);
+
+                for line in event.lines() {
+                    let line = line.trim_start();
+                    let Some(data) = line.strip_prefix("data:") else { continue };
+                    let data = data.trim();
+                    if data.is_empty() {
+                        continue;
                     }
-                }
-                MessageStreamEvent::ContentBlockDelta(delta_event) => {
-                    match delta_event.delta {
-                        ContentBlockDelta::TextDelta(text_delta) => {
-                            let text = text_delta.text;
-                            accumulated_text.push_str(&text);
-                            event_tx.send(SystemEvent::ClaudeStreamDelta { delta: text }).await?;
+                    if data == "[DONE]" {
+                        done = true;
+                        break;
+                    }
+                    let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
+                    let choice = &v["choices"][0];
+
+                    if let Some(c) = choice["delta"]["content"].as_str() {
+                        if !c.is_empty() {
+                            text.push_str(c);
+                            event_tx.send(SystemEvent::ClaudeStreamDelta { delta: c.to_string() }).await?;
                         }
-                        ContentBlockDelta::InputJsonDelta(json_delta) => {
-                            if let Some(p) = pending.get_mut(&delta_event.index) {
-                                p.json_acc.push_str(&json_delta.partial_json);
+                    }
+                    if let Some(tcs) = choice["delta"]["tool_calls"].as_array() {
+                        for tc in tcs {
+                            let idx = tc["index"].as_u64().unwrap_or(0);
+                            let acc = tool_calls.entry(idx).or_default();
+                            if let Some(id) = tc["id"].as_str() {
+                                acc.id.push_str(id);
+                            }
+                            if let Some(n) = tc["function"]["name"].as_str() {
+                                acc.name.push_str(n);
+                            }
+                            if let Some(a) = tc["function"]["arguments"].as_str() {
+                                acc.args.push_str(a);
                             }
                         }
-                        _ => {
-                            // Ignore thinking/citations/signature deltas.
-                        }
                     }
                 }
-                MessageStreamEvent::ContentBlockStop(stop) => {
-                    if let Some(p) = pending.remove(&stop.index) {
-                        // Treat an empty accumulator as an empty object.
-                        let parsed = if p.json_acc.trim().is_empty() {
-                            Some(json!({}))
-                        } else {
-                            serde_json::from_str::<serde_json::Value>(&p.json_acc).ok()
-                        };
-                        completed.push(CompletedToolUse {
-                            id: p.id,
-                            name: p.name,
-                            input: parsed,
-                        });
-                    }
-                }
-                MessageStreamEvent::MessageDelta(delta_event) => {
-                    if delta_event.delta.stop_reason.is_some() {
-                        stop_reason = delta_event.delta.stop_reason;
-                    }
-                }
-                MessageStreamEvent::MessageStop(_) => {
+                if done {
                     break;
                 }
-                _ => {
-                    // Ping / MessageStart - nothing to do.
+            }
+            if done {
+                break;
+            }
+        }
+
+        if tool_calls.is_empty() {
+            // Plain text turn — finish the exchange.
+            event_tx.send(SystemEvent::ClaudeResponseComplete).await?;
+            history.push(json!({ "role": "assistant", "content": text }));
+            break;
+        }
+
+        // Tool-call turn: append the assistant message preserving the tool calls...
+        let calls: Vec<ToolCallAccum> = tool_calls.into_values().collect();
+        let assistant_tool_calls: Vec<Value> = calls
+            .iter()
+            .map(|c| {
+                json!({
+                    "id": c.id,
+                    "type": "function",
+                    "function": { "name": c.name, "arguments": c.args }
+                })
+            })
+            .collect();
+        history.push(json!({
+            "role": "assistant",
+            "content": if text.is_empty() { Value::Null } else { Value::String(text.clone()) },
+            "tool_calls": assistant_tool_calls,
+        }));
+
+        // ...execute each tool and append a tool result message.
+        for c in &calls {
+            let parsed: Option<Value> = serde_json::from_str(&c.args).ok();
+            let result = match (c.name.as_str(), parsed.as_ref(), output) {
+                (_, None, _) => "could not parse tool input".to_string(),
+                ("play_chord", Some(input), Some(conn)) => {
+                    match play_chord_tool(input, conn, claude_is_playing, collector, event_tx).await {
+                        Ok(s) => s,
+                        Err(e) => format!("playback failed: {}", e),
+                    }
                 }
-            }
+                ("play_melody", Some(input), Some(conn)) => {
+                    match play_melody_tool(input, conn, claude_is_playing, collector, event_tx).await {
+                        Ok(s) => s,
+                        Err(e) => format!("playback failed: {}", e),
+                    }
+                }
+                (_, Some(_), None) => "no MIDI output available".to_string(),
+                (other, Some(_), Some(_)) => format!("unknown tool: {}", other),
+            };
+            history.push(json!({
+                "role": "tool",
+                "tool_call_id": c.id,
+                "content": result,
+            }));
         }
 
-        // Decide whether to continue the tool loop or finish.
-        if stop_reason == Some(StopReason::ToolUse) && !completed.is_empty() {
-            // Build the assistant turn preserving text + tool_use blocks.
-            let mut assistant_blocks: Vec<ContentBlock> = Vec::new();
-            if !accumulated_text.is_empty() {
-                assistant_blocks.push(ContentBlock::Text(TextBlock::new(accumulated_text.clone())));
-            }
-            for tu in &completed {
-                let input = tu.input.clone().unwrap_or_else(|| json!({}));
-                assistant_blocks.push(ContentBlock::ToolUse(ToolUseBlock::new(
-                    tu.id.clone(),
-                    tu.name.clone(),
-                    input,
-                )));
-            }
-            history.push(MessageParam {
-                role: MessageRole::Assistant,
-                content: MessageParamContent::Array(assistant_blocks),
-            });
-
-            // Execute each tool_use and build the corresponding tool_result blocks.
-            let mut result_blocks: Vec<ContentBlock> = Vec::new();
-            for tu in &completed {
-                let result_block = match (tu.name.as_str(), &tu.input, output) {
-                    // Defensive parse failure (T-05-05): do not play, report error.
-                    (_, None, _) => ToolResultBlock::new(tu.id.clone())
-                        .with_string_content("could not parse tool input".to_string())
-                        .with_error(true),
-                    ("play_chord", Some(input), Some(conn)) => {
-                        match play_chord_tool(input, conn, claude_is_playing, collector, event_tx).await {
-                            Ok(summary) => ToolResultBlock::new(tu.id.clone()).with_string_content(summary),
-                            Err(e) => ToolResultBlock::new(tu.id.clone())
-                                .with_string_content(format!("playback failed: {}", e))
-                                .with_error(true),
-                        }
-                    }
-                    ("play_melody", Some(input), Some(conn)) => {
-                        match play_melody_tool(input, conn, claude_is_playing, collector, event_tx).await {
-                            Ok(summary) => ToolResultBlock::new(tu.id.clone()).with_string_content(summary),
-                            Err(e) => ToolResultBlock::new(tu.id.clone())
-                                .with_string_content(format!("playback failed: {}", e))
-                                .with_error(true),
-                        }
-                    }
-                    // No output port: tools were never offered; defensive fallback.
-                    (_, Some(_), None) => ToolResultBlock::new(tu.id.clone())
-                        .with_string_content("no MIDI output available".to_string())
-                        .with_error(true),
-                    // Unknown tool name.
-                    (other, Some(_), Some(_)) => ToolResultBlock::new(tu.id.clone())
-                        .with_string_content(format!("unknown tool: {}", other))
-                        .with_error(true),
-                };
-                result_blocks.push(ContentBlock::ToolResult(result_block));
-            }
-
-            history.push(MessageParam {
-                role: MessageRole::User,
-                content: MessageParamContent::Array(result_blocks),
-            });
-
-            // Re-stream with grown history.
-            continue;
-        }
-
-        // Non-ToolUse stop: finish the exchange.
-        event_tx.send(SystemEvent::ClaudeResponseComplete).await?;
-        history.push(MessageParam {
-            role: MessageRole::Assistant,
-            content: MessageParamContent::String(accumulated_text),
-        });
-        break;
+        // Re-stream with the grown history.
     }
 
     Ok(())
 }
 
+/// Find the first occurrence of `needle` in `haystack`.
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// Build the `play_chord` tool (OpenAI function format; notes sounded together).
+fn build_play_chord_tool() -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": "play_chord",
+            "description": "Play notes together as a chord on the player's MIDI keyboard.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "notes": {
+                        "type": "array",
+                        "items": { "type": "integer", "minimum": 0, "maximum": 127 },
+                        "description": "MIDI note numbers to play simultaneously as a chord"
+                    },
+                    "duration_ms": {
+                        "type": "integer",
+                        "description": "How long to hold the chord in ms (default 1200)"
+                    }
+                },
+                "required": ["notes"]
+            }
+        }
+    })
+}
+
+/// Build the `play_melody` tool (OpenAI function format; notes one after another).
+fn build_play_melody_tool() -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": "play_melody",
+            "description": "Play notes one after another (a riff, phrase, or single notes) on the player's keyboard.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "notes": {
+                        "type": "array",
+                        "items": { "type": "integer", "minimum": 0, "maximum": 127 },
+                        "description": "MIDI note numbers to play one after another as a phrase/riff"
+                    },
+                    "note_ms": {
+                        "type": "integer",
+                        "description": "How long to hold each note in ms (default 300)"
+                    }
+                },
+                "required": ["notes"]
+            }
+        }
+    })
+}
+
 /// Execute a `play_chord` tool call: gated (PLAY-02) + non-blocking (PLAY-03) playback,
-/// then emit the UI indicator (PLAY-04). Returns a short summary for the tool_result.
+/// then emit the UI indicator (PLAY-04). Returns a short summary for the tool result.
 async fn play_chord_tool(
-    input: &serde_json::Value,
+    input: &Value,
     conn: &Arc<Mutex<midir::MidiOutputConnection>>,
     claude_is_playing: &PlaybackGate,
     collector: Option<&SharedCollector>,
     event_tx: &mpsc::Sender<SystemEvent>,
 ) -> Result<String> {
-    // Validate notes to 0..=127, skipping invalid entries (T-05-05).
-    let notes: Vec<u8> = input["notes"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_i64())
-                .filter(|n| (0..=127).contains(n))
-                .map(|n| n as u8)
-                .collect()
-        })
-        .unwrap_or_default();
-
+    let notes = parse_notes(input);
     if notes.is_empty() {
         anyhow::bail!("no valid MIDI notes in 0..=127");
     }
-
     let duration_ms = input["duration_ms"].as_u64().unwrap_or(DEFAULT_DURATION_MS);
 
-    // Set the feedback gate before playback so echoed input is dropped (PLAY-02).
     claude_is_playing.store(true, Ordering::Relaxed);
-
-    // Run blocking playback off the async worker (PLAY-03).
     let conn = Arc::clone(conn);
     let play_notes = notes.clone();
     let handle = tokio::task::spawn_blocking(move || {
@@ -490,60 +376,36 @@ async fn play_chord_tool(
     });
     let play_result = handle.await;
 
-    // Guard delay so trailing echoed note-offs arrive, then flush them.
     tokio::time::sleep(Duration::from_millis(PLAYBACK_GUARD_MS)).await;
     if let Some(c) = collector {
         midi::clear_collector(c);
     }
-
-    // Clear the gate (always, even if playback panicked) so input resumes.
     claude_is_playing.store(false, Ordering::Relaxed);
-
-    // Surface a playback panic as an error after clearing the gate.
     play_result?;
 
     let name = recognize_notes(&notes);
-
-    // Emit the UI indicator (PLAY-04).
     event_tx.send(SystemEvent::ClaudePlayedChord {
         name: name.clone(),
         notes: notes.clone(),
     }).await?;
-
     Ok(format!("Played {} {:?}", name, notes))
 }
 
-/// Execute a `play_melody` tool call: play notes one after another (a riff/phrase),
-/// gated (PLAY-02) + non-blocking (PLAY-03), then emit the UI indicator (PLAY-04).
+/// Execute a `play_melody` tool call: notes one after another, gated + non-blocking.
 async fn play_melody_tool(
-    input: &serde_json::Value,
+    input: &Value,
     conn: &Arc<Mutex<midir::MidiOutputConnection>>,
     claude_is_playing: &PlaybackGate,
     collector: Option<&SharedCollector>,
     event_tx: &mpsc::Sender<SystemEvent>,
 ) -> Result<String> {
-    // Validate notes to 0..=127, skipping invalid entries (T-05-05).
-    let notes: Vec<u8> = input["notes"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_i64())
-                .filter(|n| (0..=127).contains(n))
-                .map(|n| n as u8)
-                .collect()
-        })
-        .unwrap_or_default();
-
+    let notes = parse_notes(input);
     if notes.is_empty() {
         anyhow::bail!("no valid MIDI notes in 0..=127");
     }
-
     let note_ms = input["note_ms"].as_u64().unwrap_or(DEFAULT_NOTE_MS);
 
-    // Gate before playback so echoed input is dropped (PLAY-02).
     claude_is_playing.store(true, Ordering::Relaxed);
-
-    // Run blocking playback off the async worker (PLAY-03): each note in sequence.
     let conn = Arc::clone(conn);
     let play_notes = notes.clone();
     let handle = tokio::task::spawn_blocking(move || {
@@ -554,30 +416,35 @@ async fn play_melody_tool(
     });
     let play_result = handle.await;
 
-    // Guard delay so trailing echoed note-offs arrive, then flush them.
     tokio::time::sleep(Duration::from_millis(PLAYBACK_GUARD_MS)).await;
     if let Some(c) = collector {
         midi::clear_collector(c);
     }
-
-    // Clear the gate (always, even if playback panicked) so input resumes.
     claude_is_playing.store(false, Ordering::Relaxed);
     play_result?;
 
-    // Emit the UI indicator (PLAY-04).
     event_tx.send(SystemEvent::ClaudePlayedChord {
         name: format!("phrase ({} notes)", notes.len()),
         notes: notes.clone(),
     }).await?;
-
     Ok(format!("Played phrase {:?}", notes))
 }
 
-/// Format musical events as human-readable text for Claude API input.
-///
-/// Includes chord names alongside MIDI note numbers so Claude has both
-/// the recognized chord name (for quick understanding) and raw MIDI data
-/// (for precise analysis). Short rests (< 500ms) are filtered as polling artifacts.
+/// Parse and validate `input["notes"]` to MIDI numbers in 0..=127, skipping invalid ones.
+fn parse_notes(input: &Value) -> Vec<u8> {
+    input["notes"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_i64())
+                .filter(|n| (0..=127).contains(n))
+                .map(|n| n as u8)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Format played/sung events as a short user message for the model.
 fn format_musical_events_as_json(events: &[MusicalEvent]) -> String {
     let mut parts: Vec<String> = Vec::new();
     for event in events {
@@ -629,22 +496,4 @@ When they play OR sing, you receive the notes as chord names + MIDI numbers (sin
 - if they're lost: simplify — play it again slower, land on the root to hand them home.
 
 Words are NOT the reward and NOT praise. Say at most a handful of words to point them ("echo this", "follow me down", "now you lead") — or nothing at all. Never explain theory, never write full sentences, never say "good job". The music does the talking."#.to_string()
-}
-
-/// Parse model string into claudius Model enum.
-///
-/// Supports common model names and full model IDs. Defaults to Sonnet 4.5.
-fn parse_model(model_str: &str) -> Model {
-    match model_str.to_lowercase().as_str() {
-        "sonnet" | "sonnet-4.5" => Model::Custom("claude-sonnet-4-5-20250929".to_string()),
-        "haiku" | "haiku-4.5" => Model::Custom("claude-haiku-4-5-20251001".to_string()),
-        "opus" | "opus-4.6" => Model::Custom("claude-opus-4-6".to_string()),
-        "sonnet-4" => Model::Known(KnownModel::ClaudeSonnet420250514),
-        "opus-4" => Model::Known(KnownModel::ClaudeOpus40),
-        "haiku-3.5" => Model::Known(KnownModel::Claude35HaikuLatest),
-        _ => {
-            // Treat as a full model ID string (e.g., "claude-sonnet-4-5-20250929")
-            Model::Custom(model_str.to_string())
-        }
-    }
 }

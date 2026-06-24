@@ -4,7 +4,7 @@ use std::fs;
 #[derive(Debug, Deserialize)]
 pub struct Config {
     pub midi: MidiConfig,
-    pub claude: Option<ClaudeConfig>,
+    pub llm: Option<LlmConfig>,
     pub voice: Option<VoiceConfig>,
 }
 
@@ -25,17 +25,21 @@ pub struct MidiConfig {
     pub input_port: String,
 }
 
+/// Provider-agnostic LLM config (OpenAI-compatible endpoint, e.g. OpenRouter).
+/// `base_url`/`model` are optional — defaults live in `crate::llm`.
 #[derive(Clone, Deserialize)]
-pub struct ClaudeConfig {
+pub struct LlmConfig {
     pub api_key: String,
+    pub base_url: Option<String>,
     pub model: Option<String>,
     pub max_tokens: Option<u32>,
 }
 
-impl std::fmt::Debug for ClaudeConfig {
+impl std::fmt::Debug for LlmConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ClaudeConfig")
+        f.debug_struct("LlmConfig")
             .field("api_key", &"***REDACTED***")
+            .field("base_url", &self.base_url)
             .field("model", &self.model)
             .field("max_tokens", &self.max_tokens)
             .finish()

@@ -4,6 +4,7 @@ mod config;
 mod midi;
 mod actors;
 mod chord;
+mod llm;
 
 use anyhow::Result;
 use std::sync::atomic::AtomicBool;
@@ -100,13 +101,13 @@ async fn main() -> Result<()> {
     let conv_shutdown = shutdown_token.clone();
     let conv_ui_tx = ui_tx.clone();
     let conv_handle = if let Some(ref cfg) = config {
-        if let Some(ref claude_config) = cfg.claude {
+        if let Some(ref llm_config) = cfg.llm {
             // Spawn full conversation manager
             ui_tx.send(SystemEvent::Info {
-                message: "Claude API connected - conversation mode enabled.".to_string(),
+                message: "LLM connected - conversation mode enabled.".to_string(),
             }).await?;
 
-            let claude_cfg = claude_config.clone();
+            let llm_cfg = llm_config.clone();
             let conv_gate = Arc::clone(&claude_is_playing);
             let conv_output = output.clone();
             let conv_collector = shared_collector.clone();
@@ -115,16 +116,16 @@ async fn main() -> Result<()> {
                     event_rx,
                     conv_ui_tx,
                     conv_shutdown,
-                    claude_cfg,
+                    llm_cfg,
                     conv_output,
                     conv_gate,
                     conv_collector,
                 ).await
             }))
         } else {
-            // No Claude config - spawn simple forwarder
+            // No LLM config - spawn simple forwarder
             ui_tx.send(SystemEvent::Info {
-                message: "No Claude API key configured, running without AI responses.".to_string(),
+                message: "No LLM API key configured, running without AI responses.".to_string(),
             }).await?;
 
             Some(tokio::spawn(async move {
