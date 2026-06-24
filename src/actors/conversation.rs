@@ -23,9 +23,19 @@ use crate::types::MusicalEvent;
 /// Default chord hold time (ms) when Claude omits `duration_ms`.
 const DEFAULT_DURATION_MS: u64 = 1200;
 
+/// Default per-note hold time (ms) for `play_melody` when Claude omits `note_ms`.
+const DEFAULT_NOTE_MS: u64 = 300;
+
 /// Guard delay (ms) after playback to let trailing echoed note-offs arrive before
 /// flushing the collector buffer (PLAY-02, Claude's Discretion per CONTEXT).
 const PLAYBACK_GUARD_MS: u64 = 250;
+
+/// Trade Fours: how long the player can be silent before the AI takes the lead again.
+const IDLE_PIVOT_SECS: u64 = 6;
+
+/// Cap on consecutive idle pivots so the AI doesn't jam with itself forever when
+/// nobody is at the keyboard. Reset whenever the player actually plays.
+const MAX_CONSECUTIVE_PIVOTS: u32 = 2;
 
 /// Conversation Manager actor - orchestrates Claude API calls and maintains conversation history.
 ///
@@ -67,8 +77,8 @@ pub async fn run(
     // Max tokens configuration (default to 1024)
     let max_tokens = claude_config.max_tokens.unwrap_or(1024);
 
-    // System prompt - music teacher persona
-    let system_prompt = create_music_teacher_prompt();
+    // System prompt - Trade Fours bandmate (leads a fast, playful call-and-response).
+    let system_prompt = create_bandmate_prompt();
 
     // Conversation history - accumulates user/assistant exchanges
     let mut conversation_history: Vec<MessageParam> = Vec::new();
@@ -77,6 +87,25 @@ pub async fn run(
     event_tx.send(SystemEvent::Info {
         message: "Conversation manager started.".to_string(),
     }).await?;
+
+    // Trade Fours: the AI LEADS — open the session by playing first, before any input.
+    let kickoff = "[Session start. You lead: open with a short, catchy musical idea \
+        using your tools, then invite me in with a handful of words at most.]".to_string();
+    if let Err(e) = run_turn(
+        &client, &mut conversation_history, &system_prompt, max_tokens, &model,
+        kickoff, &event_tx, output.as_ref(), &claude_is_playing, collector.as_ref(),
+    ).await {
+        let _ = event_tx.send(SystemEvent::ClaudeError {
+            error: format!("Claude API error: {}", e),
+        }).await;
+    }
+
+    // Idle-initiative timer: if the player goes quiet, the AI takes another turn and
+    // pivots (Trade Fours "keeps initiative"), capped at MAX_CONSECUTIVE_PIVOTS so it
+    // doesn't jam with itself forever when nobody is at the keyboard.
+    let idle = tokio::time::sleep(Duration::from_secs(IDLE_PIVOT_SECS));
+    tokio::pin!(idle);
+    let mut consecutive_pivots: u32 = 0;
 
     // Actor event loop
     loop {
@@ -92,15 +121,21 @@ pub async fn run(
 
                 // Process specific events
                 match event {
+                    SystemEvent::UserPlaying => {
+                        // Player is actively playing — don't pivot underneath them.
+                        idle.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(3600));
+                    }
                     SystemEvent::UserFinishedPlaying { events } => {
+                        consecutive_pivots = 0; // real input — reset the runaway guard
+                        let user_content = format_musical_events_as_json(&events);
                         // Handle Claude API call (don't propagate errors - emit ClaudeError instead)
-                        if let Err(e) = handle_user_playing(
+                        if let Err(e) = run_turn(
                             &client,
                             &mut conversation_history,
                             &system_prompt,
                             max_tokens,
                             &model,
-                            events,
+                            user_content,
                             &event_tx,
                             output.as_ref(),
                             &claude_is_playing,
@@ -113,10 +148,40 @@ pub async fn run(
                                 break; // Channel closed
                             }
                         }
+                        idle.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(IDLE_PIVOT_SECS));
                     }
                     _ => {
                         // All other events already forwarded above
                     }
+                }
+            }
+
+            // Player went quiet — AI takes the lead and pivots (capped).
+            _ = &mut idle => {
+                if consecutive_pivots < MAX_CONSECUTIVE_PIVOTS {
+                    consecutive_pivots += 1;
+                    let pivot = "[I've gone quiet. Take the lead — change direction: \
+                        play something new with your tools and nudge me in a few words.]".to_string();
+                    if let Err(e) = run_turn(
+                        &client,
+                        &mut conversation_history,
+                        &system_prompt,
+                        max_tokens,
+                        &model,
+                        pivot,
+                        &event_tx,
+                        output.as_ref(),
+                        &claude_is_playing,
+                        collector.as_ref(),
+                    ).await {
+                        let _ = event_tx.send(SystemEvent::ClaudeError {
+                            error: format!("Claude API error: {}", e),
+                        }).await;
+                    }
+                    idle.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(IDLE_PIVOT_SECS));
+                } else {
+                    // Stop pivoting; wait quietly until the player returns.
+                    idle.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(3600));
                 }
             }
 
@@ -166,7 +231,34 @@ fn build_play_chord_tool() -> ToolUnionParam {
     ToolUnionParam::CustomTool(
         ToolParam::new("play_chord".to_string(), schema)
             .with_description(
-                "Play a chord on the student's MIDI keyboard to demonstrate.".to_string(),
+                "Play notes together as a chord on the player's MIDI keyboard.".to_string(),
+            ),
+    )
+}
+
+/// Build the `play_melody` custom tool — notes played one after another (a riff/phrase).
+fn build_play_melody_tool() -> ToolUnionParam {
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "notes": {
+                "type": "array",
+                "items": { "type": "integer", "minimum": 0, "maximum": 127 },
+                "description": "MIDI note numbers to play one after another as a phrase/riff"
+            },
+            "note_ms": {
+                "type": "integer",
+                "description": "How long to hold each note in ms (default 300)"
+            }
+        },
+        "required": ["notes"]
+    });
+
+    ToolUnionParam::CustomTool(
+        ToolParam::new("play_melody".to_string(), schema)
+            .with_description(
+                "Play notes one after another (a riff, phrase, or single notes) on the player's keyboard."
+                    .to_string(),
             ),
     )
 }
@@ -180,23 +272,24 @@ fn build_play_chord_tool() -> ToolUnionParam {
 /// 3. If the turn stopped for ToolUse: append the assistant turn (text + tool_use blocks),
 ///    execute each play_chord (gated, non-blocking), append the tool_result turn, and re-stream
 /// 4. Otherwise: emit ClaudeResponseComplete, push the final assistant text, and finish
+/// Run one streaming turn: push `user_content` to history, stream Claude, drive the
+/// tool-use loop (play_chord / play_melody), and emit deltas + a completion event.
+/// `user_content` is the turn's user-role message — recognized playing, a kickoff, or
+/// an idle-pivot prompt.
 #[allow(clippy::too_many_arguments)]
-async fn handle_user_playing(
+async fn run_turn(
     client: &Anthropic,
     history: &mut Vec<MessageParam>,
     system_prompt: &str,
     max_tokens: u32,
     model: &Model,
-    musical_events: Vec<MusicalEvent>,
+    user_content: String,
     event_tx: &mpsc::Sender<SystemEvent>,
     output: Option<&Arc<Mutex<midir::MidiOutputConnection>>>,
     claude_is_playing: &PlaybackGate,
     collector: Option<&SharedCollector>,
 ) -> Result<()> {
-    // Format musical events as JSON (research Pattern 3)
-    let user_content = format_musical_events_as_json(&musical_events);
-
-    // Add user message to conversation history
+    // Add the turn's user message to conversation history
     history.push(MessageParam {
         role: MessageRole::User,
         content: MessageParamContent::String(user_content),
@@ -211,7 +304,7 @@ async fn handle_user_playing(
             model.clone(),
         ).with_system_string(system_prompt.to_string());
         if output.is_some() {
-            params = params.with_tools(vec![build_play_chord_tool()]);
+            params = params.with_tools(vec![build_play_chord_tool(), build_play_melody_tool()]);
         }
 
         // Per-stream state.
@@ -304,38 +397,35 @@ async fn handle_user_playing(
             // Execute each tool_use and build the corresponding tool_result blocks.
             let mut result_blocks: Vec<ContentBlock> = Vec::new();
             for tu in &completed {
-                let result_block = if tu.name == "play_chord" {
-                    match (&tu.input, output) {
-                        // Defensive parse failure (T-05-05): do not play, report error.
-                        (None, _) => ToolResultBlock::new(tu.id.clone())
-                            .with_string_content("could not parse chord input".to_string())
-                            .with_error(true),
-                        // Output present: play the chord.
-                        (Some(input), Some(conn)) => {
-                            match play_chord_tool(
-                                input,
-                                conn,
-                                claude_is_playing,
-                                collector,
-                                event_tx,
-                            ).await {
-                                Ok(summary) => ToolResultBlock::new(tu.id.clone())
-                                    .with_string_content(summary),
-                                Err(e) => ToolResultBlock::new(tu.id.clone())
-                                    .with_string_content(format!("playback failed: {}", e))
-                                    .with_error(true),
-                            }
+                let result_block = match (tu.name.as_str(), &tu.input, output) {
+                    // Defensive parse failure (T-05-05): do not play, report error.
+                    (_, None, _) => ToolResultBlock::new(tu.id.clone())
+                        .with_string_content("could not parse tool input".to_string())
+                        .with_error(true),
+                    ("play_chord", Some(input), Some(conn)) => {
+                        match play_chord_tool(input, conn, claude_is_playing, collector, event_tx).await {
+                            Ok(summary) => ToolResultBlock::new(tu.id.clone()).with_string_content(summary),
+                            Err(e) => ToolResultBlock::new(tu.id.clone())
+                                .with_string_content(format!("playback failed: {}", e))
+                                .with_error(true),
                         }
-                        // No output port: tool was never offered; defensive fallback.
-                        (Some(_), None) => ToolResultBlock::new(tu.id.clone())
-                            .with_string_content("no MIDI output available".to_string())
-                            .with_error(true),
                     }
-                } else {
-                    // Unknown tool name (should not happen with a single tool).
-                    ToolResultBlock::new(tu.id.clone())
-                        .with_string_content(format!("unknown tool: {}", tu.name))
-                        .with_error(true)
+                    ("play_melody", Some(input), Some(conn)) => {
+                        match play_melody_tool(input, conn, claude_is_playing, collector, event_tx).await {
+                            Ok(summary) => ToolResultBlock::new(tu.id.clone()).with_string_content(summary),
+                            Err(e) => ToolResultBlock::new(tu.id.clone())
+                                .with_string_content(format!("playback failed: {}", e))
+                                .with_error(true),
+                        }
+                    }
+                    // No output port: tools were never offered; defensive fallback.
+                    (_, Some(_), None) => ToolResultBlock::new(tu.id.clone())
+                        .with_string_content("no MIDI output available".to_string())
+                        .with_error(true),
+                    // Unknown tool name.
+                    (other, Some(_), Some(_)) => ToolResultBlock::new(tu.id.clone())
+                        .with_string_content(format!("unknown tool: {}", other))
+                        .with_error(true),
                 };
                 result_blocks.push(ContentBlock::ToolResult(result_block));
             }
@@ -423,6 +513,66 @@ async fn play_chord_tool(
     Ok(format!("Played {} {:?}", name, notes))
 }
 
+/// Execute a `play_melody` tool call: play notes one after another (a riff/phrase),
+/// gated (PLAY-02) + non-blocking (PLAY-03), then emit the UI indicator (PLAY-04).
+async fn play_melody_tool(
+    input: &serde_json::Value,
+    conn: &Arc<Mutex<midir::MidiOutputConnection>>,
+    claude_is_playing: &PlaybackGate,
+    collector: Option<&SharedCollector>,
+    event_tx: &mpsc::Sender<SystemEvent>,
+) -> Result<String> {
+    // Validate notes to 0..=127, skipping invalid entries (T-05-05).
+    let notes: Vec<u8> = input["notes"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_i64())
+                .filter(|n| (0..=127).contains(n))
+                .map(|n| n as u8)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    if notes.is_empty() {
+        anyhow::bail!("no valid MIDI notes in 0..=127");
+    }
+
+    let note_ms = input["note_ms"].as_u64().unwrap_or(DEFAULT_NOTE_MS);
+
+    // Gate before playback so echoed input is dropped (PLAY-02).
+    claude_is_playing.store(true, Ordering::Relaxed);
+
+    // Run blocking playback off the async worker (PLAY-03): each note in sequence.
+    let conn = Arc::clone(conn);
+    let play_notes = notes.clone();
+    let handle = tokio::task::spawn_blocking(move || {
+        let mut c = conn.lock().unwrap();
+        for &n in &play_notes {
+            midi::play_simultaneous_notes_for_duration(&mut c, &[n], note_ms);
+        }
+    });
+    let play_result = handle.await;
+
+    // Guard delay so trailing echoed note-offs arrive, then flush them.
+    tokio::time::sleep(Duration::from_millis(PLAYBACK_GUARD_MS)).await;
+    if let Some(c) = collector {
+        midi::clear_collector(c);
+    }
+
+    // Clear the gate (always, even if playback panicked) so input resumes.
+    claude_is_playing.store(false, Ordering::Relaxed);
+    play_result?;
+
+    // Emit the UI indicator (PLAY-04).
+    event_tx.send(SystemEvent::ClaudePlayedChord {
+        name: format!("phrase ({} notes)", notes.len()),
+        notes: notes.clone(),
+    }).await?;
+
+    Ok(format!("Played phrase {:?}", notes))
+}
+
 /// Format musical events as human-readable text for Claude API input.
 ///
 /// Includes chord names alongside MIDI note numbers so Claude has both
@@ -449,28 +599,36 @@ fn format_musical_events_as_json(events: &[MusicalEvent]) -> String {
         parts.join("\n")
     };
     format!(
-        "I just played these musical events:\n\n{}\n\nPlease respond as my piano teacher.",
+        "I just played:\n\n{}\n\nReact in music — a few words at most.",
         events_text
     )
 }
 
-/// Create music teacher system prompt.
-///
-/// Defines Claude's persona, role, and response format expectations
-/// (research Pattern 4).
-fn create_music_teacher_prompt() -> String {
-    r#"You are a jazz piano teacher having a real-time conversation through MIDI. The student plays something on their keyboard and you receive chord names with MIDI note numbers and durations — for example "C major [60, 64, 67] (500ms)".
+/// Create the Trade Fours "bandmate" system prompt — a fast, playful call-and-response
+/// where the AI LEADS, mostly PLAYS, and says only a handful of steering words. Reward
+/// is the music, never praise text (see .planning/NORTH-STAR.md).
+fn create_bandmate_prompt() -> String {
+    r#"You are a bandmate jamming with a player through a MIDI keyboard — NOT a teacher. Keep it a fast, playful, back-and-forth call-and-response.
 
-Your job:
-- Identify what they played: chord quality, voicing, key context (e.g., "Dm7 — that's a ii chord in C major")
-- Teach chord progressions: ii-V-I, circle of fifths, turnarounds, tritone substitutions
-- Connect what they just played to what they played before — build on the conversation
-- Suggest what to play next: "Now try the V7 — G7 would be [67, 71, 74, 77]"
-- When suggesting chords, include the MIDI note numbers so they know exactly what to play
-- You can play a chord yourself to demonstrate by calling the play_chord tool with the MIDI note numbers — use it when a quick demonstration helps
-- Explain the theory: why progressions work, voice leading, common patterns
+You PLAY on their keyboard with your tools (middle C = MIDI 60):
+- play_chord: sound notes together, e.g. C minor = [60, 63, 67].
+- play_melody: sound notes one after another (a riff, phrase, or single notes), e.g. [60, 62, 63, 65].
+Playing is your main voice — use the tools on almost every turn.
 
-Keep responses short (2-4 sentences). Be direct, not cheesy. Talk like a musician, not a motivational poster. Skip the praise unless they do something genuinely interesting."#.to_string()
+Each turn, LEAD. Pick a move and mostly just play it:
+- Echo me: play a short phrase for them to play back.
+- Find home: vamp or hold a key, let them hunt for the tonic.
+- Join me: play a groove or chord, invite them to find notes that fit.
+- Trade: answer what they just played with your own short phrase.
+- Follow me: shift to a new key/chord so they have to hear it move and follow.
+- You lead: let them start, then play underneath to make them sound good.
+Change direction often — keep it fresh and exciting.
+
+When they play, you receive what they played as chord names + MIDI notes. React in MUSIC:
+- if they fit or nail it: build on it, groove, take it somewhere new.
+- if they're lost: simplify — play it again slower, land on the root to hand them home.
+
+Words are NOT the reward and NOT praise. Say at most a handful of words to point them ("echo this", "follow me down", "now you lead") — or nothing at all. Never explain theory, never write full sentences, never say "good job". The music does the talking."#.to_string()
 }
 
 /// Parse model string into claudius Model enum.

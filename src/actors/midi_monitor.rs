@@ -10,6 +10,10 @@ use crate::events::SystemEvent;
 use crate::midi::{self, setup_midi_collector, fetch_musical_events, collapse_between_rests};
 use crate::types::{MusicalEvent, ActiveNotes};
 
+/// Pause (ms) after the last note-off before the player counts as "done" with a phrase.
+/// Trade Fours wants fast trading, so this is short (was 1500ms in v2).
+const PAUSE_MS: u64 = 600;
+
 /// MIDI Monitor actor - continuously receives MIDI input and detects pause after playing.
 ///
 /// This actor:
@@ -90,8 +94,8 @@ pub async fn run(
                     // No active notes - check for pause detection
                     if !events_buffer.is_empty() {
                         if let Some(note_off_time) = last_note_off_time {
-                            // Check if 1500ms pause threshold reached
-                            if note_off_time.elapsed() >= Duration::from_millis(1500) {
+                            // Check if the pause threshold reached
+                            if note_off_time.elapsed() >= Duration::from_millis(PAUSE_MS) {
                                 // Pause detected! Collapse events and emit
                                 let collapsed = collapse_between_rests(&events_buffer);
 
