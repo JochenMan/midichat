@@ -44,6 +44,28 @@ We build on what has *already* hooked him, not on what we'd invent.
    - **Borrow Memrise's structure, NOT its buzzer.** No "Correct! +10," no score,
      no scold. Confirmation is *sonic*.
 
+## Voice: the hear → sing → play bridge
+
+Jochen's most fluent instrument is his **voice/ear** — the easiest thing for him is to
+*hear something and sing it back*. So singing is the bridge from audiation to the keys:
+
+1. **Hear → sing** (ear → voice) — the app plays, he sings it back. Lowest-friction
+   proof that he heard it.
+2. **Sing → play** (voice → hands) — he sings a note/phrase, the app catches the pitch,
+   and he finds it on the keyboard; the app confirms *in sound* when his hands match
+   his voice.
+3. **Hear → play** (the goal) — the two fused: play what you hear, routed through the
+   voice you already trust.
+
+This makes **"play what I sing"** and **"play what I hear"** first-class goals, with the
+voice as the scaffolding that gets the hands there. New moves it unlocks: **sing it
+back**, **play what you sang**, **play what you hear**.
+
+**Technical reality:** voice input is a *new subsystem* — microphone capture +
+monophonic pitch detection (voice → notes), separate from the MIDI path. Mature,
+well-understood tech, but real new work (incl. audio capture on NixOS). It is its own
+pillar / build slice, **not** a free add to the keyboard call-and-response.
+
 ## The shape: two modes the director weaves between
 
 The **director takes the wheel** (full autopilot) and fluidly swaps modes — that

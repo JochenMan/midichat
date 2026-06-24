@@ -69,6 +69,11 @@ fixed order. The repertoire for this slice:
   to the goal; the clash teaches the ear.
 - Any **praise / analysis paragraphs** or teacher persona beyond terse steering.
 - Cross-session **progress tracking** / long arc.
+- **Voice / singing input** (sing-it-back, play-what-you-sang) — a major capability and
+  the natural *next* slice; needs a new mic + monophonic pitch-detection subsystem
+  separate from MIDI. Out of scope here, but the end goal it serves ("play what I sing /
+  what I hear") is why this slice exists. See `NORTH-STAR.md` → "Voice: the
+  hear → sing → play bridge".
 
 ## Acceptance criteria (falsifiable)
 
