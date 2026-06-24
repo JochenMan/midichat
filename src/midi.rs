@@ -286,7 +286,7 @@ fn try_resolve_midi_port<T>(
     if let Some((index, _)) = ports
         .iter()
         .enumerate()
-        .find(|(_, p)| name_fn(p).trim() == name.trim())
+        .find(|(_, p)| name_fn(p).contains(name.trim()))
     {
         eprintln!("Using configured MIDI {} port: {}", kind, name);
         return Some(index);
@@ -337,7 +337,7 @@ fn resolve_midi_port<T>(
     if let Some((index, _)) = ports
         .iter()
         .enumerate()
-        .find(|(_, p)| name_fn(p).trim() == name.trim())
+        .find(|(_, p)| name_fn(p).contains(name.trim()))
     {
         eprintln!("Using configured MIDI {} port: {}", kind, name);
         return index;
