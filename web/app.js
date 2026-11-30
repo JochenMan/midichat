@@ -1,16 +1,24 @@
 // The director. It owns the loop: pick an item, pick a door, present it,
-// listen, and answer in sound. A hit resolves, a miss is replayed slower.
-// No score and no evaluative text (see .planning/NORTH-STAR.md).
+// listen, and answer. A hit gets a green blink, its name and a short varied
+// sound. A miss is replayed slower. No score and no praise in words.
 
 import * as core from './core.js';
 import { createIO, sleep } from './io.js';
 import { drawStaff } from './staff.js';
+import { songFor } from './songs.js';
 
 const NOTE_MS = 420;
 const REPLAY_NOTE_MS = 620; // a replay after a miss is slower, the only hint given
-const RESOLVE_MS = 900;
+const FAST_MS = 190; // note length when a hit repeats the phrase
+const QUOTE_BEAT_MS = 280; // one beat of a melody quote
+const NAME_MS = 1500; // a hit keeps its name on screen at least this long
+const FLASH_MS = 700;
+// The usual sound for a hit: two quick high notes on the piano. Deliberately
+// not a chord. Both are C, so the ear still gets a touch of home.
+const BLING = [{ note: 84, ms: 80 }, { note: 96, ms: 300 }];
+const BLING_VELOCITY = 64;
 const TURNAROUND_MS = 350; // beat between the phrase ending and the player's turn
-const BREATH_MS = 1300; // silence after a round, so rounds do not run together
+const BREATH_MS = 900; // empty screen after a round, so rounds do not run together
 const ANSWER_TIMEOUT_MS = 20000; // silence before the drill nudges
 const SETTLE_MS = 1600; // quiet after a note before a non-matching answer is judged
 const HIT_MS = 250; // let the last correct note ring before resolving
@@ -33,6 +41,8 @@ const CUES = {
 
 const el = {
   staff: document.getElementById('staff'),
+  paper: document.getElementById('paper'),
+  name: document.getElementById('name'),
   cue: document.getElementById('cue'),
   status: document.getElementById('status'),
   keys: document.getElementById('keys'),
@@ -128,6 +138,56 @@ function awaitAnswer(target, octaveFree, signal, silenceMs = ANSWER_TIMEOUT_MS) 
   });
 }
 
+// ---------- reward ----------
+
+function showName(text) {
+  el.name.textContent = text;
+}
+
+function flash() {
+  el.paper.classList.remove('flash');
+  void el.paper.offsetWidth; // restart the animation if it is still running
+  el.paper.classList.add('flash');
+  setTimeout(() => el.paper.classList.remove('flash'), FLASH_MS);
+}
+
+/**
+ * A hit: green blink, the name of what it was, and a sound that varies.
+ * `vary: false` always gives the plain bling (used for the free copy turn).
+ */
+async function celebrate(notes, signal, { vary = true } = {}) {
+  const started = performance.now();
+  const song = songFor(notes);
+  let kind = globalThis.midichat.forceReward
+    ?? (vary ? core.pickReward(notes, Math.random, song !== null) : 'bling');
+  if (kind === 'quote' && !song) kind = 'bling';
+  globalThis.midichat.lastReward = kind;
+
+  cue('hit');
+  flash();
+  showName(kind === 'quote' ? `${core.describe(notes)} · ${song.title}` : core.describe(notes));
+
+  if (kind === 'quote') {
+    const steps = song.steps.map(([semitones, beats]) => ({
+      note: notes[0] + semitones,
+      ms: beats * QUOTE_BEAT_MS,
+    }));
+    await io.playSequence(steps, signal);
+  } else if (kind === 'repeat') {
+    // An interval is short enough to hear three times. A longer phrase once.
+    const times = notes.length === 2 ? 3 : 1;
+    for (let i = 0; i < times; i++) {
+      if (i > 0) await sleep(110, signal);
+      await io.playPhrase(notes, FAST_MS, signal);
+    }
+  } else {
+    await io.playSequence(BLING, signal, BLING_VELOCITY);
+  }
+
+  const left = NAME_MS - (performance.now() - started);
+  if (left > 0) await sleep(left, signal);
+}
+
 // ---------- the drill loop ----------
 
 async function playRound(signal) {
@@ -144,6 +204,7 @@ async function playRound(signal) {
   let play = door === 'hear'; // the read door starts silent: the staff is the question
 
   drawStaff(el.staff, door === 'read' ? target : []);
+  showName('');
 
   for (;;) {
     if (play) {
@@ -177,14 +238,14 @@ async function playRound(signal) {
   }
 
   // Every round ends with eye and ear together: the notes are on the staff
-  // and the sound is in the air, whether it was a hit or not.
+  // with their name, whether it was a hit or not.
   drawStaff(el.staff, target);
   let copied = false;
   if (ok) {
-    cue('hit');
-    await io.playChord(core.TONIC_TRIAD, RESOLVE_MS, signal);
+    await celebrate(target, signal);
   } else {
     cue('reveal');
+    showName(core.describe(target));
     await io.playPhrase(target, REPLAY_NOTE_MS, signal);
     await sleep(TURNAROUND_MS, signal);
 
@@ -197,8 +258,7 @@ async function playRound(signal) {
     const again = await awaitAnswer(target, true, signal, COPY_TIMEOUT_MS);
     if (again?.ok) {
       copied = true;
-      cue('hit');
-      await io.playChord(core.TONIC_TRIAD, RESOLVE_MS, signal);
+      await celebrate(target, signal, { vary: false });
     }
   }
 
@@ -208,6 +268,7 @@ async function playRound(signal) {
   // A visible gap between rounds: empty staff, no cue. The next question
   // then arrives, it does not just replace the old one.
   drawStaff(el.staff, []);
+  showName('');
   cue('rest');
   await sleep(BREATH_MS, signal);
 }
@@ -241,6 +302,7 @@ function stop() {
   save(STATE_KEY, state);
   el.toggle.textContent = 'Start';
   drawStaff(el.staff, []);
+  showName('');
   cue('idle');
 }
 
@@ -254,7 +316,7 @@ const BLACK = new Set([1, 3, 6, 8, 10]);
 const COMPUTER_KEYS = {
   a: 60, w: 61, s: 62, e: 63, d: 64, f: 65, t: 66, g: 67, y: 68, h: 69, u: 70, j: 71, k: 72,
 };
-const NOTE_NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
+const { NOTE_NAMES } = core;
 const keyEls = new Map();
 
 function buildKeys() {
@@ -325,4 +387,6 @@ globalThis.midichat = {
   get current() {
     return current;
   },
+  forceReward: null, // set to 'bling', 'repeat' or 'quote' to try one out
+  lastReward: null,
 };

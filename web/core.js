@@ -7,7 +7,6 @@
 // cannot read yet keeps coming back through the reading door.
 
 export const SCALE = [60, 62, 64, 65, 67]; // C major, first five notes: C D E F G
-export const TONIC_TRIAD = [60, 64, 67];
 export const DOORS = ['hear', 'read'];
 
 export const START_LEVEL = 2; // level = phrase length
@@ -122,4 +121,38 @@ export function record(state, item, door, ok) {
     return true;
   }
   return false;
+}
+
+// ---------- names and rewards ----------
+
+export const NOTE_NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
+
+const INTERVAL_NAMES = [
+  'unison', 'minor second', 'major second', 'minor third', 'major third', 'perfect fourth',
+  'tritone', 'perfect fifth', 'minor sixth', 'major sixth', 'minor seventh', 'major seventh', 'octave',
+];
+
+/** What a phrase is called: two notes are an interval, more are spelled out. */
+export function describe(notes) {
+  if (notes.length === 2) {
+    const diff = notes[1] - notes[0];
+    const size = Math.abs(diff);
+    const name = INTERVAL_NAMES[size] ?? `${size} semitones`;
+    return diff === 0 ? name : `${name} ${diff > 0 ? 'up' : 'down'}`;
+  }
+  return notes.map((n) => NOTE_NAMES[n % 12]).join(' ');
+}
+
+/**
+ * Which sound a hit gets. It varies on purpose: a reward that is always the
+ * same turns into a buzzer and stops being heard.
+ *   bling:  a short neutral sparkle, the usual case
+ *   repeat: the phrase itself again, quickly
+ *   quote:  the opening of a well-known tune that starts with this interval
+ */
+export function pickReward(notes, rng, hasSong) {
+  const r = rng();
+  if (notes.length === 2 && hasSong && r < 0.15) return 'quote';
+  if (r < (notes.length === 2 ? 0.4 : 0.3)) return 'repeat';
+  return 'bling';
 }

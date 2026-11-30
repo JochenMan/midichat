@@ -7,6 +7,7 @@
   --line: #d9d3c5;
   --accent: #0f766e;
   --accent-ink: #ffffff;
+  --hit: #15803d;
   --key-white: #fdfcf8;
   --key-black: #2a2722;
   --black-w: 7.5%;
@@ -22,6 +23,7 @@
     --line: #3a3732;
     --accent: #2dd4bf;
     --accent-ink: #06231f;
+    --hit: #4ade80;
     --key-white: #e6e1d6;
     --key-black: #100f0e;
   }
@@ -76,8 +78,37 @@ h1 {
   border-radius: 10px;
   padding: 8px 12px;
   display: flex;
-  justify-content: center;
+  flex-direction: column;
+  align-items: center;
   overflow-x: auto;
+}
+
+/* A hit: the whole sheet blinks green. It is meant to be seen from the
+   corner of the eye while looking at the keys. */
+.paper.flash {
+  animation: flash 700ms ease-out;
+}
+
+@keyframes flash {
+  0% {
+    background: #bbf7d0;
+    border-color: #16a34a;
+    box-shadow: 0 0 0 5px rgb(22 163 74 / 0.4);
+  }
+  100% {
+    background: var(--paper);
+    border-color: var(--line);
+    box-shadow: 0 0 0 5px rgb(22 163 74 / 0);
+  }
+}
+
+/* The name of what was just played: an interval, or the note names. */
+.name {
+  margin: 0 0 6px;
+  min-height: 1.6em;
+  color: #23201b;
+  font-size: 1.05rem;
+  text-align: center;
 }
 
 #staff {
@@ -111,7 +142,7 @@ h1 {
 }
 
 .cue[data-cue="hit"] {
-  color: var(--accent);
+  color: var(--hit);
 }
 
 .keys {
@@ -214,5 +245,11 @@ button:focus-visible {
 @media (prefers-reduced-motion: reduce) {
   .key {
     transition: none;
+  }
+
+  .paper.flash {
+    animation: none;
+    border-color: #16a34a;
+    box-shadow: 0 0 0 4px rgb(22 163 74 / 0.5);
   }
 }

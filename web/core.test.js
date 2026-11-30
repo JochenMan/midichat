@@ -116,3 +116,55 @@ test('state survives a JSON round trip', () => {
   assert.deepEqual(copy, state);
   assert.ok(pickItem(copy, rng).notes.length >= START_LEVEL);
 });
+
+// ---------- names and rewards ----------
+
+import { describe, pickReward } from './core.js';
+import { SONGS, songFor } from './songs.js';
+
+test('describe: two notes are named as an interval with its direction', () => {
+  assert.equal(describe([60, 64]), 'major third up');
+  assert.equal(describe([67, 64]), 'minor third down');
+  assert.equal(describe([64, 65]), 'minor second up');
+  assert.equal(describe([62, 60]), 'major second down');
+  assert.equal(describe([60, 65]), 'perfect fourth up');
+  assert.equal(describe([60, 60]), 'unison');
+});
+
+test('describe: longer phrases are spelled out in note names', () => {
+  assert.equal(describe([60, 62, 64]), 'C D E');
+  assert.equal(describe([67, 65, 64, 62, 60]), 'G F E D C');
+});
+
+test('pickReward: mostly bling, sometimes repeat, rarely a quote', () => {
+  const rng = seededRng(21);
+  const count = { bling: 0, repeat: 0, quote: 0 };
+  for (let i = 0; i < 4000; i++) count[pickReward([60, 64], rng, true)] += 1;
+  assert.ok(count.bling > count.repeat && count.repeat > count.quote && count.quote > 0, JSON.stringify(count));
+  assert.ok(count.bling / 4000 > 0.5, JSON.stringify(count));
+});
+
+test('pickReward: no quote without a song, and never for longer phrases', () => {
+  const rng = seededRng(22);
+  for (let i = 0; i < 2000; i++) {
+    assert.notEqual(pickReward([60, 64], rng, false), 'quote');
+    assert.notEqual(pickReward([60, 62, 64], rng, true), 'quote');
+  }
+});
+
+test('songs: every tune really starts with the interval it is filed under', () => {
+  for (const [interval, song] of Object.entries(SONGS)) {
+    const offsets = song.steps.map(([semitones]) => semitones);
+    assert.equal(offsets[0], 0, song.title);
+    const firstMove = offsets.find((o) => o !== 0); // a tune may repeat its first note
+    assert.equal(firstMove, Number(interval), song.title);
+    for (const [, beats] of song.steps) assert.ok(beats > 0, song.title);
+  }
+});
+
+test('songFor: found by interval, only for two notes', () => {
+  assert.equal(songFor([60, 64]).title, 'Oh, When the Saints');
+  assert.equal(songFor([67, 64]).title, 'Kuckuck, Kuckuck');
+  assert.equal(songFor([60, 65]), null); // no tune filed for a fourth yet
+  assert.equal(songFor([60, 62, 64]), null);
+});

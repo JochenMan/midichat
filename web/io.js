@@ -103,9 +103,9 @@ export function createIO({ onNote, onStatus }) {
     voice.osc.stop(t + 0.5);
   }
 
-  function noteOn(note) {
+  function noteOn(note, velocity = VELOCITY) {
     sounding.add(note);
-    if (out) out.send([0x90, note, VELOCITY]);
+    if (out) out.send([0x90, note, velocity]);
     else synthOn(note);
   }
 
@@ -143,10 +143,15 @@ export function createIO({ onNote, onStatus }) {
     });
   }
 
-  function playChord(notes, ms, signal) {
+  /** Play `steps` of `{ note, ms }` one after another, each with its own length. */
+  function playSequence(steps, signal, velocity = VELOCITY) {
     return gated(async () => {
-      for (const note of notes) noteOn(note);
-      await sleep(ms, signal);
+      for (const { note, ms } of steps) {
+        noteOn(note, velocity);
+        await sleep(ms * 0.9, signal);
+        noteOff(note);
+        await sleep(ms * 0.1, signal);
+      }
     });
   }
 
@@ -158,5 +163,5 @@ export function createIO({ onNote, onStatus }) {
     onNote(note, 'screen');
   }
 
-  return { init, playPhrase, playChord, tap, allOff };
+  return { init, playPhrase, playSequence, tap, allOff };
 }
