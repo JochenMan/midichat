@@ -14,6 +14,7 @@ const BREATH_MS = 1300; // silence after a round, so rounds do not run together
 const ANSWER_TIMEOUT_MS = 20000; // silence before the drill nudges
 const SETTLE_MS = 1600; // quiet after a note before a non-matching answer is judged
 const HIT_MS = 250; // let the last correct note ring before resolving
+const COPY_TIMEOUT_MS = 8000; // how long the free turn after a reveal stays open
 
 const STATE_KEY = 'midichat.web.state.v1';
 const LOG_KEY = 'midichat.web.log.v1';
@@ -22,6 +23,9 @@ const LOG_MAX = 5000;
 const CUES = {
   idle: 'Press Start, then listen and copy.',
   listen: '♪ listen',
+  reveal: '♪ like this',
+  copy: '→ now you',
+  rest: '',
   hear: '→ play it back',
   read: '→ play what you see',
   hit: '✓',
@@ -95,10 +99,10 @@ function cue(name) {
  * A matching ending resolves almost at once. Anything else is only judged
  * after SETTLE_MS of quiet, so hesitating mid-phrase is not a wrong answer.
  */
-function awaitAnswer(target, octaveFree, signal) {
+function awaitAnswer(target, octaveFree, signal, silenceMs = ANSWER_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
     const answer = [];
-    let timer = setTimeout(() => finish(null), ANSWER_TIMEOUT_MS);
+    let timer = setTimeout(() => finish(null), silenceMs);
 
     function cleanup() {
       clearTimeout(timer);
@@ -175,16 +179,36 @@ async function playRound(signal) {
   // Every round ends with eye and ear together: the notes are on the staff
   // and the sound is in the air, whether it was a hit or not.
   drawStaff(el.staff, target);
+  let copied = false;
   if (ok) {
     cue('hit');
     await io.playChord(core.TONIC_TRIAD, RESOLVE_MS, signal);
   } else {
-    cue('listen');
+    cue('reveal');
     await io.playPhrase(target, REPLAY_NOTE_MS, signal);
+    await sleep(TURNAROUND_MS, signal);
+
+    // After hearing the answer the hands want to play it once. That gets a
+    // turn of its own, with the notes still on the staff. Otherwise the
+    // player is still on this phrase while the next question has already
+    // started. It is a free turn: it resolves when they get it, it does not
+    // make the item stronger, and silence or a wrong try simply moves on.
+    cue('copy');
+    const again = await awaitAnswer(target, true, signal, COPY_TIMEOUT_MS);
+    if (again?.ok) {
+      copied = true;
+      cue('hit');
+      await io.playChord(core.TONIC_TRIAD, RESOLVE_MS, signal);
+    }
   }
 
   save(STATE_KEY, state);
-  logRound({ t: Date.now(), notes: target, door, ok, attempts, level: state.level, leveledUp });
+  logRound({ t: Date.now(), notes: target, door, ok, copied, attempts, level: state.level, leveledUp });
+
+  // A visible gap between rounds: empty staff, no cue. The next question
+  // then arrives, it does not just replace the old one.
+  drawStaff(el.staff, []);
+  cue('rest');
   await sleep(BREATH_MS, signal);
 }
 
