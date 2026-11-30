@@ -97,10 +97,39 @@ async fn main() -> Result<()> {
     // 6a. Obtain the shared collector handle from the monitor (None if it failed to send).
     let shared_collector = collector_rx.await.ok();
 
-    // 7. Spawn conversation actor (or forwarder if no Claude config)
+    // 7. Pick the director. Drill Mode (Play What You Hear) owns the call-and-response
+    // loop deterministically and never calls the LLM -- no latency, no drift, runs in
+    // the background indefinitely (drill-mode-slice-1-SPEC.md). It needs a MIDI output,
+    // since the whole drill is "listen, then copy".
+    let drill_on = config
+        .as_ref()
+        .and_then(|c| c.drill.as_ref())
+        .map(|d| d.enabled)
+        .unwrap_or(false);
+
     let conv_shutdown = shutdown_token.clone();
     let conv_ui_tx = ui_tx.clone();
-    let conv_handle = if let Some(ref cfg) = config {
+
+    let conv_handle = if drill_on && output.is_some() {
+        let drill_output = output.clone().expect("checked is_some");
+        let drill_gate = Arc::clone(&claude_is_playing);
+        let drill_collector = shared_collector.clone();
+        Some(tokio::spawn(async move {
+            actors::drill::run(
+                event_rx,
+                conv_ui_tx,
+                conv_shutdown,
+                drill_output,
+                drill_gate,
+                drill_collector,
+            ).await
+        }))
+    } else if let Some(ref cfg) = config {
+        if drill_on {
+            ui_tx.send(SystemEvent::Info {
+                message: "Drill mode needs a MIDI output - falling back.".to_string(),
+            }).await?;
+        }
         if let Some(ref llm_config) = cfg.llm {
             // Spawn full conversation manager
             ui_tx.send(SystemEvent::Info {

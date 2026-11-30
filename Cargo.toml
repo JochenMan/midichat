@@ -6,6 +6,8 @@ description = "A tool to bridge LLMs and MIDI devices."
 authors = ["Jochen Manall <jochenmanall@online.de>"]
 license = "MIT"
 repository = "https://github.com/JochenMan/midichat"
+# `robot` is a dev harness (src/bin/robot.rs); plain `cargo run` means the app.
+default-run = "midichat"
 
 [dependencies]
 tokio = { version = "1.46", features = ["full"] }

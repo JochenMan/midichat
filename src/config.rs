@@ -6,6 +6,14 @@ pub struct Config {
     pub midi: MidiConfig,
     pub llm: Option<LlmConfig>,
     pub voice: Option<VoiceConfig>,
+    pub drill: Option<DrillConfig>,
+}
+
+/// Drill Mode (Play What You Hear). When enabled, a deterministic director owns the
+/// call-and-response loop and the LLM is not called at all.
+#[derive(Clone, Debug, Deserialize)]
+pub struct DrillConfig {
+    pub enabled: bool,
 }
 
 /// Microphone / sung-pitch input (Flow Mode voice slice). Absent or `enabled = false`
