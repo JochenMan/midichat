@@ -230,10 +230,10 @@ const BLACK = new Set([1, 3, 6, 8, 10]);
 const COMPUTER_KEYS = {
   a: 60, w: 61, s: 62, e: 63, d: 64, f: 65, t: 66, g: 67, y: 68, h: 69, u: 70, j: 71, k: 72,
 };
+const NOTE_NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
 const keyEls = new Map();
 
 function buildKeys() {
-  const hints = Object.fromEntries(Object.entries(COMPUTER_KEYS).map(([k, n]) => [n, k.toUpperCase()]));
   const whites = [];
   for (let n = FIRST_KEY; n <= LAST_KEY; n++) if (!BLACK.has(n % 12)) whites.push(n);
 
@@ -243,11 +243,11 @@ function buildKeys() {
     key.type = 'button';
     key.className = black ? 'key black' : 'key white';
     key.tabIndex = -1;
-    key.setAttribute('aria-label', `key ${n}`);
+    key.setAttribute('aria-label', NOTE_NAMES[n % 12]);
     key.dataset.note = String(n);
     const hint = document.createElement('span');
     hint.className = 'hint';
-    hint.textContent = hints[n] ?? '';
+    hint.textContent = NOTE_NAMES[n % 12];
     key.append(hint);
     if (black) {
       const whitesBelow = whites.filter((w) => w < n).length;

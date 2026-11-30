@@ -173,11 +173,6 @@ h1 {
   pointer-events: none;
 }
 
-/* The letter hints are for playing without a MIDI keyboard. */
-.has-midi .hint {
-  visibility: hidden;
-}
-
 footer {
   display: flex;
   align-items: center;
