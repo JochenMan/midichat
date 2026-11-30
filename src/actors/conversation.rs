@@ -424,7 +424,7 @@ async fn play_melody_tool(
     play_result?;
 
     event_tx.send(SystemEvent::ClaudePlayedChord {
-        name: format!("phrase ({} notes)", notes.len()),
+        name: "phrase".to_string(),
         notes: notes.clone(),
     }).await?;
     Ok(format!("Played phrase {:?}", notes))

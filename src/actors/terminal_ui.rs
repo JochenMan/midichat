@@ -89,10 +89,10 @@ impl TerminalState {
                 self.in_claude_response = false;
             }
             SystemEvent::ClaudeStreamDelta { delta } => {
-                // If starting a new Claude response, add prefix
+                // If starting a new response, add prefix
                 if !self.in_claude_response {
                     self.append_line(
-                        format!("Claude: {}", delta),
+                        format!("Band: {}", delta),
                         Style::default().fg(Color::Green),
                     );
                     self.in_claude_response = true;
@@ -115,11 +115,13 @@ impl TerminalState {
                     }
                 }
             }
-            SystemEvent::ClaudePlayedChord { name, notes } => {
+            SystemEvent::ClaudePlayedChord { name, .. } => {
                 // PLAY-04 indicator: name is already computed by the emitter via
                 // recognize_notes, so render it directly (do NOT re-call recognize_notes).
+                // Raw MIDI numbers stay out of the player's view -- they are for the
+                // model, not for the person at the keyboard.
                 self.append_line(
-                    format!("♪ Claude played: {} {:?}", name, notes),
+                    format!("♪ {}", name),
                     Style::default().fg(Color::Magenta),
                 );
                 // Reset so a subsequent Claude text stream starts a fresh "Claude: " line
@@ -182,8 +184,9 @@ impl TerminalState {
     }
 }
 
-/// Format MusicalEvent vec into human-readable summary.
-/// Filters out short rests (< 500ms) that are artifacts of the 100ms polling interval.
+/// Format MusicalEvent vec for the player: musical names only.
+/// Durations, MIDI numbers, and rests are deliberately omitted — the sound is the
+/// feedback, and the readout should never read like a test score.
 fn format_musical_events(events: &[MusicalEvent]) -> String {
     if events.is_empty() {
         return "nothing".to_string();
@@ -192,16 +195,10 @@ fn format_musical_events(events: &[MusicalEvent]) -> String {
     let mut parts: Vec<String> = Vec::new();
     for event in events {
         match event {
-            MusicalEvent::Notes { notes, duration_ms } => {
-                let name = recognize_notes(notes);
-                parts.push(format!("{} ({}ms)", name, duration_ms));
+            MusicalEvent::Notes { notes, .. } => {
+                parts.push(recognize_notes(notes));
             }
-            MusicalEvent::Rest { duration_ms } => {
-                // Only show rests >= 500ms — shorter ones are polling artifacts
-                if *duration_ms >= 500 {
-                    parts.push(format!("rest ({}ms)", duration_ms));
-                }
-            }
+            MusicalEvent::Rest { .. } => {}
         }
     }
     if parts.is_empty() {
