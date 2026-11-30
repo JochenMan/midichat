@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>midichat</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script src="vendor/vexflow.js"></script>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>midichat</h1>
+      <p id="status" class="status"></p>
+    </header>
+
+    <section class="paper" aria-label="Staff">
+      <div id="staff"></div>
+    </section>
+
+    <p id="cue" class="cue" aria-live="polite"></p>
+
+    <div id="keys" class="keys" aria-label="On-screen keyboard"></div>
+
+    <footer>
+      <button id="toggle" type="button" class="primary">Start</button>
+      <button id="export" type="button" class="quiet">Export progress</button>
+    </footer>
+  </main>
+</body>
+</html>
