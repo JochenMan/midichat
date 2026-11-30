@@ -33,8 +33,10 @@ pub(crate) fn collect_midi_callback(
 pub fn setup_midi_collector(
     gate: PlaybackGate,
 ) -> (SharedCollector, MidiInputConnection<(SharedCollector, PlaybackGate)>) {
-    let mut midi_in = MidiInput::new("voice-chat-for-harmony").unwrap();
-    midi_in.ignore(Ignore::None);
+    let mut midi_in = MidiInput::new("midichat-in").unwrap();
+    // Keyboards emit Active Sensing (0xFE) continuously; ignore it (plus sysex and
+    // clock) so the collector only ever holds real note data.
+    midi_in.ignore(Ignore::All);
 
     let in_port_index = get_midi_input_port(&midi_in);
     let in_ports = midi_in.ports();
@@ -223,8 +225,6 @@ pub fn play_simultaneous_notes_for_duration(conn_out: &mut MidiOutputConnection,
     for &note in notes {
         conn_out.send(&[0x80, note, 0]).unwrap();
     }
-
-    eprintln!("Played {:?} for {} millisecond(s).", notes, duration_ms);
 }
 
 pub fn rest_for_duration(duration_ms: u64) {
@@ -237,7 +237,7 @@ pub fn rest_for_duration(duration_ms: u64) {
 /// output port disables the playback tool gracefully instead of panicking
 /// (PLAY-01, threat T-05-02).
 pub fn setup_midi_output() -> Option<MidiOutputConnection> {
-    let midi_out = match MidiOutput::new("voice-chat-for-harmony") {
+    let midi_out = match MidiOutput::new("midichat-out") {
         Ok(m) => m,
         Err(e) => {
             eprintln!("Could not create MIDI output: {}", e);

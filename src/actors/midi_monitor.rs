@@ -36,6 +36,7 @@ pub async fn run(
 ) -> Result<()> {
     // Setup MIDI connection in blocking context (midir is blocking I/O).
     // Move the gate in so the collector callback is gated for feedback prevention.
+    let monitor_gate = Arc::clone(&gate);
     let setup_result = tokio::task::spawn_blocking(move || {
         setup_midi_collector(gate)
     }).await?;
@@ -71,6 +72,20 @@ pub async fn run(
         tokio::select! {
             // Pause detection timer tick
             _ = tick_interval.tick() => {
+                // While the AI is playing, the input callback drops everything --
+                // including the note-off of a key still held when playback started.
+                // That note would stay "active" forever and wedge pause detection,
+                // so drop the half-finished phrase instead of carrying it across.
+                if monitor_gate.load(std::sync::atomic::Ordering::Relaxed) {
+                    if !active_notes.notes.is_empty() || is_playing {
+                        active_notes.notes.clear();
+                        last_note_off_time = None;
+                        events_buffer.clear();
+                        is_playing = false;
+                    }
+                    continue;
+                }
+
                 // Fetch any new MIDI events from collector
                 let new_events = fetch_musical_events(
                     &collector,
